@@ -85,9 +85,13 @@ interface Cli {
 
 async function cli(args: string[], env: Record<string, string> = {}): Promise<Cli> {
   const home = await temp()
+  // CI sets GITHUB_SHA to the real commit. Each case states the commit it tests, so the host
+  // value must not reach stage's comparison and hide the branch under test.
+  const base = { ...process.env }
+  delete base.GITHUB_SHA
   const child = Bun.spawn([process.execPath, script, ...args], {
     env: {
-      ...process.env,
+      ...base,
       npm_config_cache: join(home, "cache"),
       npm_config_userconfig: join(home, "npmrc"),
       npm_config_update_notifier: "false",
