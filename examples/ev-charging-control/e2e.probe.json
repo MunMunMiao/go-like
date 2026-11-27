@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "path": "/v1/charging-sessions",
+  "body": {
+    "sessionId": "session-1",
+    "stationId": "station-1",
+    "connectorId": "connector-1",
+    "requestedKw": 20
+  },
+  "status": 201,
+  "json": {
+    "sessionId": "session-1",
+    "stationId": "station-1",
+    "connectorId": "connector-1",
+    "requestedKw": 20,
+    "status": "charging"
+  }
+}

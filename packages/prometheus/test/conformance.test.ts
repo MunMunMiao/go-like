@@ -149,7 +149,25 @@ test("maps names, units, labels, and target_info into a scrape", async () => {
   expect((body.match(/target_info/gu) ?? []).length).toBeGreaterThan(0)
   const names = registry.getMetricsAsArray().map((item) => item.name)
   expect(names.filter((item) => item === "target_info")).toHaveLength(1)
+  const targetInfo = body.split("\n").find((line) => line.startsWith("target_info{"))
+  expect(targetInfo).toBe(
+    'target_info{service_name="orders",service_version="1.2.3",service_instance_id="box-1"} 1'
+  )
   expect(() => newPrometheusMeterProvider({} as never)).toThrow(TypeError)
   await expect(provider.lifecycle.stop(background())).resolves.toBeUndefined()
   await expect(provider.lifecycle.start(background())).resolves.toBeUndefined()
+})
+
+test("a later gauge record replaces the earlier value for the same labels", async () => {
+  const registry = new Registry()
+  const provider = newPrometheusMeterProvider(registry)
+  const depth = provider.instrument(scope, descriptor("gauge", "queue.depth", "1", ["lane"]))
+  depth.record(background(), 1, { lane: "ready" })
+  depth.record(background(), 2, { lane: "ready" })
+
+  const metrics = (await registry.getMetricsAsJSON()) as readonly JsonMetric[]
+  const gauge = metrics.find((metric) => metric.name === "queue_depth")
+  const samples = (gauge?.values ?? []).filter((sample) => sample.labels?.lane === "ready")
+  expect(samples).toHaveLength(1)
+  expect(samples[0]?.value).toBe(2)
 })

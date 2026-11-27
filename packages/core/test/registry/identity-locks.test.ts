@@ -22,6 +22,32 @@ test("grants one identity at a time and counts holders and waiters", async () =>
   expect(locks.size()).toBe(0)
 })
 
+test("a repeated release does not grant the following waiter", async () => {
+  const locks = newIdentityLocks()
+  const holder = await locks.acquire(background(), "node-a")
+  let secondGranted = false
+  let thirdGranted = false
+  const second = locks.acquire(background(), "node-a").then((release) => {
+    secondGranted = true
+    return release
+  })
+  const third = locks.acquire(background(), "node-a").then((release) => {
+    thirdGranted = true
+    return release
+  })
+  holder()
+  holder()
+  const releaseSecond = await second
+  expect(secondGranted).toBe(true)
+  expect(thirdGranted).toBe(false)
+  expect(locks.size()).toBe(1)
+  releaseSecond()
+  const releaseThird = await third
+  expect(thirdGranted).toBe(true)
+  releaseThird()
+  expect(locks.size()).toBe(0)
+})
+
 test("rejects an invalid identity, a canceled context, and a waiter that loses the race", async () => {
   const locks = newIdentityLocks()
   expect(() => locks.acquire(background(), "")).toThrow("identity must be a non-empty string")

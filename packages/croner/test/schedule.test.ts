@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import process from "node:process"
 
 import { background } from "@go-like/core/context"
 import { newScheduleServer } from "@go-like/core/job"
@@ -9,8 +8,6 @@ import {
   newTelemetryRecorder,
   scheduleConformance
 } from "@go-like/core/testing"
-import { Cron } from "croner"
-
 import { newCronerSchedule, type CronerScheduleOptions } from "../src/job/index"
 
 const everySecond = "* * * * * *"
@@ -30,21 +27,52 @@ describe("Croner schedule", () => {
     expect(() => schedule.next(1.5)).toThrow(RangeError)
   })
 
-  test("computes a pure timetable without starting Croner", () => {
-    const before = process.getActiveResourcesInfo().filter((item) => item === "Timeout").length
-    const options: CronerScheduleOptions = { timezone: "UTC" }
-    const schedule = newCronerSchedule(everySecond, options)
-    const after = process.getActiveResourcesInfo().filter((item) => item === "Timeout").length
-    const probe = new Cron(everySecond, { ...options })
-    expect(probe.isRunning()).toBe(false)
-    expect(after).toBe(before)
-    expect(Object.isFrozen(schedule)).toBe(true)
-    expect(schedule.string()).toBe("croner")
-    const first = schedule.next(1_000)
-    expect(first).toBe(2_000)
-    expect(schedule.next(1_000)).toBe(first)
-    const exhausted = newCronerSchedule(everySecond, { stopAt: new Date(0) })
-    expect(exhausted.next(1_000)).toBeNull()
+  test("creates a pure timetable without starting a native timer", () => {
+    const originalSetTimeout = globalThis.setTimeout
+    let nativeTimers = 0
+    globalThis.setTimeout = (() => {
+      nativeTimers += 1
+      return 0
+    }) as unknown as typeof setTimeout
+    try {
+      const options: CronerScheduleOptions = { timezone: "UTC" }
+      const schedule = newCronerSchedule(everySecond, options)
+      expect(Object.isFrozen(schedule)).toBe(true)
+      expect(schedule.string()).toBe("croner")
+      const first = schedule.next(1_000)
+      expect(first).toBe(2_000)
+      expect(schedule.next(1_000)).toBe(first)
+      const exhausted = newCronerSchedule(everySecond, { stopAt: new Date(0) })
+      expect(exhausted.next(1_000)).toBeNull()
+      expect(nativeTimers).toBe(0)
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+    }
+  })
+
+  test("returns 09:00 in New York five hours after 09:00 in UTC", () => {
+    const afterMs = Date.UTC(2026, 0, 15, 0, 0, 0)
+    const utc = newCronerSchedule("0 0 9 * * *", { timezone: "UTC" }).next(afterMs)
+    const newYork = newCronerSchedule("0 0 9 * * *", { timezone: "America/New_York" }).next(afterMs)
+    expect(utc).toBe(Date.UTC(2026, 0, 15, 9, 0, 0))
+    expect(newYork).toBe(Date.UTC(2026, 0, 15, 14, 0, 0))
+  })
+
+  test("returns the first 09:00 at or after startAt", () => {
+    const afterMs = Date.UTC(2026, 0, 15, 0, 0, 0)
+    const schedule = newCronerSchedule("0 0 9 * * *", {
+      timezone: "UTC",
+      startAt: new Date(Date.UTC(2026, 0, 20, 0, 0, 0))
+    })
+    expect(schedule.next(afterMs)).toBe(Date.UTC(2026, 0, 20, 9, 0, 0))
+  })
+
+  test("matches the 15th and Monday together when domAndDow is set", () => {
+    const afterMs = Date.UTC(2026, 0, 1, 0, 0, 0)
+    const either = newCronerSchedule("0 0 12 15 * 1", { timezone: "UTC" })
+    const both = newCronerSchedule("0 0 12 15 * 1", { timezone: "UTC", domAndDow: true })
+    expect(either.next(afterMs)).toBe(Date.UTC(2026, 0, 5, 12, 0, 0))
+    expect(both.next(afterMs)).toBe(Date.UTC(2026, 5, 15, 12, 0, 0))
   })
 
   test("satisfies the schedule conformance suite", async () => {

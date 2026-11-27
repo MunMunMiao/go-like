@@ -50,15 +50,15 @@ test("rejects unsafe dial targets before any network operation", () => {
     "example.test:80#x"
   ]
   for (const value of invalid) {
-    expect(() => normalizeHTTPDialTarget(value, false)).toThrow()
+    expect(() => normalizeHTTPDialTarget(value, false)).toThrow(TypeError)
   }
-  expect(() => normalizeHTTPDialTarget("http://example.test", true)).toThrow()
+  expect(() => normalizeHTTPDialTarget("http://example.test", true)).toThrow(TypeError)
 })
 
 test("listen addresses remain host-port authorities", () => {
   expect(normalizeHTTPListenAddress("127.0.0.1:0")).toBe("127.0.0.1:0")
   expect(normalizeHTTPListenAddress("[::1]:0")).toBe("[::1]:0")
   for (const value of ["", "http://127.0.0.1:0", "localhost", "localhost:1/x", "localhost:1?x=1"]) {
-    expect(() => normalizeHTTPListenAddress(value)).toThrow()
+    expect(() => normalizeHTTPListenAddress(value)).toThrow(TypeError)
   }
 })

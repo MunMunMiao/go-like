@@ -155,6 +155,8 @@ async function canceledRequestsAndClose() {
     serverStreaming: 0,
     bidi: 0
   }
+  let unaryCancellation: ReturnType<Context["err"]> | undefined
+  let uploadCancellation: ReturnType<Context["err"]> | undefined
   const owner = await managed({
     async getOrder(ctx, request) {
       counts.unary += 1
@@ -162,6 +164,7 @@ async function canceledRequestsAndClose() {
       try {
         await aborted(ctx)
         assert.equal(ctx.err(), canceled)
+        unaryCancellation = ctx.err()
         return { id: request.id, state: "CANCELED" }
       } finally {
         counts.unaryFinally += 1
@@ -176,6 +179,7 @@ async function canceledRequestsAndClose() {
           uploadEntered.resolve()
           await aborted(ctx)
           assert.equal(ctx.err(), canceled)
+          uploadCancellation = ctx.err()
           break
         }
         return { count: 1 }
@@ -237,6 +241,7 @@ async function canceledRequestsAndClose() {
       [counts.upload, counts.uploadFinally, counts.producer, counts.producerFinally],
       [1, 1, 1, 1]
     )
+    assert.equal(uploadCancellation, canceled)
 
     const unaryResult = failure(owner.orders.getOrder(background(), { id: "close-active" }))
     await within(unaryEntered.promise)
@@ -246,6 +251,7 @@ async function canceledRequestsAndClose() {
     assert.equal(closeError.message, "gRPC client is closed")
     await within(unaryFinished.promise)
     assert.equal(counts.unaryFinally, 1)
+    assert.equal(unaryCancellation, canceled)
     assert.ok(
       (await failure(owner.orders.getOrder(background(), { id: "closed" }))) instanceof Error
     )

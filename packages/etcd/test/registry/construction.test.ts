@@ -98,3 +98,36 @@ test("constructor rejects unsafe provider options without reflecting token", () 
     }
   }
 })
+
+test("constructor accepts ttlMs at both inclusive endpoints", () => {
+  for (const ttlMs of [2_000, 86_400_000]) {
+    const registry = newEtcdRegistry(
+      newEtcdClient({ fetch: accepted, address: "https://etcd.example/" }),
+      { ttlMs }
+    )
+    expect(Object.keys(registry).sort()).toEqual(["deregister", "getService", "register", "watch"])
+  }
+})
+
+test("constructor accepts watchBufferSize at both inclusive endpoints", () => {
+  for (const watchBufferSize of [1, 4_096]) {
+    const registry = newEtcdRegistry(
+      newEtcdClient({ fetch: accepted, address: "https://etcd.example/" }),
+      { watchBufferSize }
+    )
+    expect(Object.keys(registry).sort()).toEqual(["deregister", "getService", "register", "watch"])
+  }
+})
+
+test("constructor accepts retryMaximumMs at both inclusive endpoints", () => {
+  const atMinimum = newEtcdRegistry(
+    newEtcdClient({ fetch: accepted, address: "https://etcd.example/" }),
+    { retryInitialMs: 10, retryMaximumMs: 10 }
+  )
+  const atMaximum = newEtcdRegistry(
+    newEtcdClient({ fetch: accepted, address: "https://etcd.example/" }),
+    { retryMaximumMs: 600_000 }
+  )
+  expect(Object.keys(atMinimum).sort()).toEqual(["deregister", "getService", "register", "watch"])
+  expect(Object.keys(atMaximum).sort()).toEqual(["deregister", "getService", "register", "watch"])
+})

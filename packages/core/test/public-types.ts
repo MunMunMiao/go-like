@@ -411,6 +411,14 @@ import {
     metadata: { zone: "a" },
     endpoints: ["http://127.0.0.1:8000"]
   })
+  // @ts-expect-error ServiceInstance id is immutable.
+  instance.id = "catalog-2"
+  // @ts-expect-error ServiceInstance name is immutable.
+  instance.name = "billing"
+  // @ts-expect-error ServiceInstance version is immutable.
+  instance.version = "v2"
+  // @ts-expect-error ServiceInstance metadata is an immutable snapshot.
+  instance.metadata.trace = "x"
   const registrationErrorHandler: RegistrationErrorHandler = (_error, _service) => Promise.resolve()
   const syncRegistrationErrorHandler: RegistrationErrorHandler = () => {}
   const thenOnlyVoid = undefined as unknown as Pick<Promise<void>, "then">

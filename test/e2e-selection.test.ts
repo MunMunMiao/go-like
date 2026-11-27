@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { relative, resolve } from "node:path"
 
 import {
   type E2eScope,
@@ -344,4 +346,95 @@ test("runtime, provider, and release-gate definitions stay pinned", async () => 
   }).map((definition) => definition.id)
   for (const id of ReleaseGateIds)
     expect(suites.filter((selected) => selected === id)).toHaveLength(1)
+})
+
+const DirectScriptSuiteIds = Object.freeze([
+  "runner-process",
+  "example-task-docker",
+  "store-file-process",
+  "vanilla-node",
+  "hono-node",
+  "elysia-node",
+  "h3-node",
+  "web-bridge-dist",
+  "transport-http-node",
+  "release-traceparent",
+  "release-etcd-auth-docker",
+  "release-dist-brands",
+  "release-binding-types",
+  "release-disabled-cost",
+  "release-dist-graph",
+  "published"
+])
+
+test("registered suite commands reference script files that exist", () => {
+  const root = resolve(import.meta.dir, "..")
+  const targets = suiteDefinitions().flatMap((definition) =>
+    definition.command
+      .filter((argument) => argument.endsWith(".ts") || argument.endsWith(".mjs"))
+      .map((argument) => ({
+        id: definition.id,
+        path: resolve(root, definition.cwd, argument)
+      }))
+  )
+  expect(targets.map((target) => target.id)).toEqual(
+    expect.arrayContaining([...DirectScriptSuiteIds])
+  )
+  expect(
+    targets
+      .filter((target) => !existsSync(target.path))
+      .map((target) => `${target.id} ${relative(root, target.path)}`)
+  ).toEqual([])
+})
+
+test("the Docker backstop test is registered as an explicit-only suite", () => {
+  const definitions = suiteDefinitions()
+  expect(findSuiteDefinition("example-task-docker")).toMatchObject({
+    cwd: ".",
+    command: ["bun", "test", "--isolate", "e2e/example-task-docker.test.ts"],
+    explicitOnly: true,
+    requiredTools: ["bun", "docker"],
+    requiresDocker: true,
+    dockerOwnership: "none"
+  })
+  for (const scope of [
+    "all",
+    "suites",
+    "providers",
+    "runtimes",
+    "examples",
+    "published"
+  ] as const) {
+    const selected = selectExecutionPlan(definitions, {
+      kind: "scope",
+      scope,
+      processMode: "managed"
+    })
+    expect(selected.map((definition) => definition.id)).not.toContain("example-task-docker")
+  }
+  expect(
+    selectExecutionPlan(definitions, {
+      kind: "suites",
+      ids: ["example-task-docker"],
+      processMode: "managed"
+    }).map((definition) => definition.id)
+  ).toEqual(["example-task-docker"])
+})
+
+test("every root E2E test file is run by a registered suite", () => {
+  const root = resolve(import.meta.dir, "..")
+  const executed = new Set(
+    suiteDefinitions().flatMap((definition) =>
+      definition.command
+        .filter((argument) => argument.endsWith(".test.ts"))
+        .map((argument) => resolve(root, definition.cwd, argument))
+    )
+  )
+  const files = Array.from(new Bun.Glob("e2e/**/*.test.ts").scanSync({ cwd: root })).map((file) =>
+    resolve(root, file)
+  )
+  expect(files.length).toBeGreaterThan(0)
+  expect(files.filter((file) => !executed.has(file)).map((file) => relative(root, file))).toEqual(
+    []
+  )
 })

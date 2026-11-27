@@ -112,12 +112,28 @@ test("queued same-identity replacement preserves rollback, FIFO, and generation 
   const continueDeregister = Promise.withResolvers<void>()
   let cancelReplacement: ((error: Error) => void) | null = null
   let holdDeregister = false
+  let deregisterHeld = false
+  let recordQueue = false
+  let grantsWhileDeregisterHeld = 0
+  const protocol: string[] = []
   const fetch: Fetch = async function controlledTransaction(request: Request): Promise<Response> {
-    const transaction = new URL(request.url).pathname === "/v3/kv/txn"
+    const pathname = new URL(request.url).pathname
+    const transaction = pathname === "/v3/kv/txn"
+    if (pathname === "/v3/lease/grant" && recordQueue) {
+      protocol.push("grant")
+      if (deregisterHeld) grantsWhileDeregisterHeld += 1
+    }
     if (holdDeregister && transaction) {
       holdDeregister = false
+      recordQueue = true
+      deregisterHeld = true
       deregisterStarted.resolve()
       await continueDeregister.promise
+      deregisterHeld = false
+      protocol.push("deregister")
+    } else if (recordQueue && transaction) {
+      const body = await request.clone().text()
+      protocol.push(body.includes("request_delete_range") ? "delete" : "publish")
     }
     const response = await etcd.fetch(request)
     if (cancelReplacement !== null && transaction) {
@@ -150,13 +166,81 @@ test("queued same-identity replacement preserves rollback, FIFO, and generation 
   const replacement = registrations.register(background(), updated, options)
   expect(etcd.entry(initialWire.key)?.value).toBe(initialWire.value)
   expect(registrations.identityCount()).toBe(1)
+  await Bun.sleep(50)
+  expect(grantsWhileDeregisterHeld).toBe(0)
+  expect(etcd.entry(initialWire.key)?.value).toBe(initialWire.value)
 
   continueDeregister.resolve()
   await Promise.all([deregistration, replacement])
   expect(etcd.entry(updatedWire.key)?.value).toBe(updatedWire.value)
+  expect(protocol[0]).toBe("deregister")
+  const grantAt = protocol.indexOf("grant")
+  const publishAt = protocol.indexOf("publish")
+  expect(grantAt).toBeGreaterThan(protocol.indexOf("deregister"))
+  expect(publishAt).toBeGreaterThan(grantAt)
   expect(registrations.identityCount()).toBe(1)
 
   await registrations.deregister(background(), updated, options)
   expect(etcd.keys()).toEqual([])
+  expect(registrations.identityCount()).toBe(0)
+})
+
+test("a rejected publish revokes the private lease granted for that attempt", async () => {
+  const etcd = fakeEtcd()
+  etcd.failNext("/v3/kv/txn", 403)
+  const registrations = newRegistrationManager()
+  const value = instance("rejected")
+  const options = registrationOptions(etcd.fetch)
+
+  try {
+    await expect(registrations.register(background(), value, options)).rejects.toMatchObject({
+      code: "GO_LIKE_ETCD_HTTP",
+      status: 403
+    })
+    expect(etcd.keys()).toEqual([])
+    expect(etcd.leaseIds()).toEqual([])
+    expect(etcd.revokedLeases()).toEqual(["100"])
+  } finally {
+    await registrations.deregister(background(), value, options)
+  }
+})
+
+test("a successful replacement revokes the previous private lease and keeps the new one", async () => {
+  const etcd = fakeEtcd()
+  const registrations = newRegistrationManager()
+  const options = registrationOptions(etcd.fetch)
+  const initial = instance("one")
+  const updated = instance("two")
+  const updatedWire = await encodeRecord(options.prefix, updated)
+
+  try {
+    await registrations.register(background(), initial, options)
+    expect(etcd.leaseIds()).toEqual(["100"])
+    expect(etcd.revokedLeases()).toEqual([])
+
+    await registrations.register(background(), updated, options)
+    expect(etcd.entry(updatedWire.key)?.lease).toBe("101")
+    expect(etcd.entry(updatedWire.key)?.value).toBe(updatedWire.value)
+    expect(etcd.leaseIds()).toEqual(["101"])
+    expect(etcd.revokedLeases()).toEqual(["100"])
+  } finally {
+    await registrations.deregister(background(), updated, options)
+  }
+})
+
+test("a successful deregistration revokes the active private lease", async () => {
+  const etcd = fakeEtcd()
+  const registrations = newRegistrationManager()
+  const options = registrationOptions(etcd.fetch)
+  const value = instance("one")
+
+  await registrations.register(background(), value, options)
+  expect(etcd.leaseIds()).toEqual(["100"])
+  expect(etcd.revokedLeases()).toEqual([])
+
+  await registrations.deregister(background(), value, options)
+  expect(etcd.keys()).toEqual([])
+  expect(etcd.leaseIds()).toEqual([])
+  expect(etcd.revokedLeases()).toEqual(["100"])
   expect(registrations.identityCount()).toBe(0)
 })

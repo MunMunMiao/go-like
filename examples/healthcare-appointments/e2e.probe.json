@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "path": "/v1/appointments",
+  "body": {
+    "appointmentId": "appointment-1",
+    "doctorId": "doctor-1",
+    "patientId": "patient-1",
+    "startsAt": 4070908800000,
+    "endsAt": 4070912400000
+  },
+  "status": 201,
+  "json": {
+    "appointmentId": "appointment-1",
+    "doctorId": "doctor-1",
+    "patientId": "patient-1",
+    "status": "booked"
+  }
+}

@@ -10,6 +10,7 @@ type FailureMode =
   | "normal"
   | "write-lost-before"
   | "write-lost-after"
+  | "write-lost-after-foreign"
   | "write-503-after"
   | "delete-lost-before"
   | "delete-lost-after"
@@ -123,6 +124,15 @@ export function fakeVault(): FakeVault {
       if (!record(data)) return new Response(null, { status: 400 })
       const written = append(key, data)
       if (take("write-lost-after")) throw new Error("write response lost after commit")
+      if (take("write-lost-after-foreign")) {
+        append(key, {
+          version: 1,
+          operation: "concurrent",
+          value: "CQ==",
+          metadata: {}
+        })
+        throw new Error("write response lost after a concurrent overwrite")
+      }
       if (take("write-503-after")) return new Response(null, { status: 503 })
       if (take("malformed-write")) return Response.json({ data: {} })
       return Response.json({ data: { version: written.version } })

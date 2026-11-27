@@ -1,6 +1,7 @@
 import {
   background,
   canceled,
+  cause,
   deadlineExceeded,
   withCancelCause,
   withTimeout,
@@ -28,6 +29,7 @@ import {
   type Server,
   type ServerOption
 } from "../../src/server/index"
+import { typedStreamHandler } from "../../src/server/stream"
 
 const Item = struct.object({ n: struct.number() })
 const BlobItem = struct.object({ blob: struct.string() })
@@ -509,6 +511,59 @@ describe("memory server streams", () => {
       await clientLimited.stop()
     }
   })
+
+  test("sends a server event that equals maxSendMessageBytes and rejects one byte more", async () => {
+    const limit = 119
+    const exactBlob = "a".repeat(100)
+    const overBlob = "a".repeat(101)
+    const encoder = new TextEncoder()
+    expect(encoder.encode(`data: ${JSON.stringify({ blob: exactBlob })}\n\n`).byteLength).toBe(
+      limit
+    )
+    expect(encoder.encode(`data: ${JSON.stringify({ blob: overBlob })}\n\n`).byteLength).toBe(
+      limit + 1
+    )
+
+    const watchBlob = endpoint("orders", "watch", Item, BlobItem, true)
+    const exactServer = await start((server) => {
+      server.registerHandler(watchBlob, async function* () {
+        yield { blob: exactBlob }
+      })
+    }, maxSendMessageBytes(limit))
+    try {
+      const events = await exactServer.conn.stream(background(), watchBlob, { n: 1 })
+      expect(await collectBlobs(events)).toEqual([exactBlob])
+    } finally {
+      await exactServer.stop()
+    }
+
+    const overServer = await start((server) => {
+      server.registerHandler(watchBlob, async function* () {
+        yield { blob: overBlob }
+      })
+    }, maxSendMessageBytes(limit))
+    try {
+      const events = await overServer.conn.stream(background(), watchBlob, { n: 1 })
+      await expect(collectBlobs(events)).rejects.toMatchObject({
+        code: "resource_exhausted",
+        status: 429,
+        message: `SSE event is ${limit + 1} bytes and exceeds the server send limit of ${limit} bytes`
+      })
+    } finally {
+      await overServer.stop()
+    }
+  })
+
+  test("preserves an Error body cancel reason as the stream cause and uses canceled otherwise", async () => {
+    const stop = new Error("consumer stop")
+    const stopped = await observeBodyCancel(stop)
+    expect(stopped.err).toBe(canceled)
+    expect(stopped.cause).toBe(stop)
+
+    const ignored = await observeBodyCancel("not an error")
+    expect(ignored.err).toBe(canceled)
+    expect(ignored.cause).toBe(canceled)
+  })
 })
 
 /** Collects blob values from one stream. */
@@ -516,4 +571,40 @@ async function collectBlobs(events: ServerStream<{ readonly blob: string }>): Pr
   const values: string[] = []
   for await (const event of events) values.push(event.blob)
   return values
+}
+
+/** Cancels one live response body and reports the generator's context outcome. */
+async function observeBodyCancel(reason: unknown): Promise<{
+  readonly err: Error | null
+  readonly cause: Error | null
+}> {
+  let outcome: { err: Error | null; cause: Error | null } | undefined
+  const handle = typedStreamHandler(
+    watch,
+    async function* (streamCtx: Context): AsyncGenerator<{ n: number }> {
+      try {
+        yield { n: 1 }
+        yield { n: 2 }
+      } finally {
+        outcome = { err: streamCtx.err(), cause: cause(streamCtx) }
+      }
+    },
+    0,
+    1024
+  )
+  const response = await handle(
+    background(),
+    new Request("http://127.0.0.1/orders/watch", {
+      method: "POST",
+      headers: { "content-type": jsonContentType },
+      body: JSON.stringify({ n: 1 })
+    })
+  )
+  const reader = response.body?.getReader()
+  if (reader === undefined) throw new Error("missing body")
+  await reader.read()
+  await reader.read()
+  await reader.cancel(reason)
+  if (outcome === undefined) throw new Error("generator finally did not run")
+  return outcome
 }

@@ -266,7 +266,7 @@ test("header and body timeouts use the earlier deadline and release the body", a
     setTimeout(resolve, 50)
   })
   expect(canceledBodies).toBe(1)
-  await expect(response.arrayBuffer()).rejects.toBeDefined()
+  await expect(response.arrayBuffer()).rejects.toBe(deadlineExceeded)
   await bodyClient.close(background())
 })
 
@@ -295,16 +295,27 @@ test("F5 text/plain caller deadline rejects the unread tail", async () => {
   }
 })
 
-test("a jumped clock after headers rejects when the common timeout is already exhausted", async () => {
+test("a jumped clock after headers cancels the unread body when the common timeout is already exhausted", async () => {
   const realNow = Date.now
   let now = realNow()
   Date.now = function frozen(): number {
     return now
   }
+  let cancels = 0
+  let cancelReason: unknown = null
   try {
     const run = httpExecutor(function run(): Promise<Response> {
       now += 50
-      return Promise.resolve(new Response("late"))
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel(reason): void {
+              cancels += 1
+              cancelReason = reason
+            }
+          })
+        )
+      )
     })
     const transport = newHTTPTransport(executor(run))
     transport.init(timeout(20))
@@ -312,6 +323,9 @@ test("a jumped clock after headers rejects when the common timeout is already ex
     await expect(client.fetch(background(), request("/orders/Create", "x"))).rejects.toBe(
       deadlineExceeded
     )
+    await Promise.resolve()
+    expect(cancels).toBe(1)
+    expect(cancelReason).toBe(deadlineExceeded)
     await client.close(background())
   } finally {
     Date.now = realNow
@@ -362,7 +376,11 @@ test("close aborts an in-flight body read and a returned response body", async (
   const response = await open.fetch(background(), request("/orders/Create", "x"))
   await open.close(background())
   expect(responseCancels).toBe(1)
-  await expect(response.arrayBuffer()).rejects.toBeDefined()
+  await expect(response.arrayBuffer()).rejects.toMatchObject({
+    name: "TypeError",
+    code: "ERR_BODY_ALREADY_USED",
+    message: "Body already used"
+  })
 })
 
 test("close reentered from response-body cancellation resolves without deadlock", async () => {
@@ -677,7 +695,11 @@ test("close observes an active caller signal and a late closed response", async 
   } finally {
     ReadableStream.prototype.cancel = originalCancel
   }
-  await expect(reader.read()).rejects.toBeDefined()
+  await expect(reader.read()).rejects.toMatchObject({
+    name: "TransportClosedError",
+    code: "GO_LIKE_TRANSPORT_CLOSED",
+    message: "HTTP client is closed"
+  })
   reader.releaseLock()
 
   const NativeRequest = globalThis.Request

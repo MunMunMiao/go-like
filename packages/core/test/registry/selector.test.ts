@@ -823,6 +823,28 @@ describe("EWMA endpoint selector", () => {
     healthyDone(background(), { error: null })
   })
 
+  test("chooses the slower learned endpoint when the faster endpoint has one slow in-flight request", () => {
+    let time = 0
+    const selector = newEWMASelector({ random: () => 0, now: () => time })
+
+    const [, fastDone] = selector.select(background(), [selectorB, selectorA])
+    time = 1
+    fastDone(background(), { error: null })
+
+    const [slowLearned, slowLearnedDone] = selector.select(background(), [selectorB, selectorA])
+    expect(slowLearned.instance.id).toBe("a")
+    time = 501
+    slowLearnedDone(background(), { error: null })
+
+    const [inFlight, inFlightDone] = selector.select(background(), [selectorB, selectorA])
+    expect(inFlight.instance.id).toBe("b")
+    time = 800
+    const [chosen, chosenDone] = selector.select(background(), [selectorB, selectorA])
+    expect(chosen.instance.id).toBe("a")
+    inFlightDone(background(), { error: null })
+    chosenDone(background(), { error: null })
+  })
+
   test("classifies standard Web failures and lets an extension add application failures", () => {
     let time = 0
     let standardExtensionCalls = 0

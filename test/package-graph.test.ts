@@ -166,6 +166,28 @@ function dependencyCycles(packages: readonly PackageManifest[]): readonly string
   return found
 }
 
+/** Counts one D26 client-brand registry, including WeakSet and alias forms. */
+function clientBrandRegistries(source: string): number {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
+  const aliases = new Set<string>()
+  for (const match of text.matchAll(
+    /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:globalThis\s*\.\s*)?Weak(?:Map|Set)\b/g
+  )) {
+    const name = match[1]
+    if (name !== undefined && name !== "WeakMap" && name !== "WeakSet") aliases.add(name)
+  }
+  let count = [
+    ...text.matchAll(
+      /\bnew\s+(?:\(\s*globalThis\s*\.\s*Weak(?:Map|Set)\b\s*\)|(?:globalThis\s*\.\s*)?Weak(?:Map|Set)\b)/g
+    )
+  ].length
+  for (const alias of aliases) {
+    count += [...text.matchAll(new RegExp(`\\bnew\\s+(?:\\(\\s*${alias}\\s*\\)|${alias}\\b)`, "g"))]
+      .length
+  }
+  return count
+}
+
 test("workspace packages match the layout table, scope, and lockstep version", async () => {
   const packages = await workspacePackages()
   const discovered = Object.fromEntries(packages.map((item) => [item.name, item.directory]))
@@ -275,15 +297,16 @@ test("tsconfig paths match one repo-root target per public entry", async () => {
   expect(actual).toEqual(expected)
 })
 
-test("each protocol client brands itself in exactly one source module", async () => {
+test("each protocol client defines exactly one brand registry", async () => {
   const glob = new Bun.Glob("**/*.ts")
+  const problems: string[] = []
   for (const name of ["consul", "etcd", "vault", "kubernetes"] as const) {
     const directory = resolve(root, "packages", name, "src")
-    const matches: string[] = []
+    let count = 0
     for await (const file of glob.scan({ cwd: directory, onlyFiles: true })) {
-      const text = await Bun.file(resolve(directory, file)).text()
-      if (text.includes("new WeakMap")) matches.push(file.replaceAll("\\", "/"))
+      count += clientBrandRegistries(await Bun.file(resolve(directory, file)).text())
     }
-    expect(matches).toEqual(["client/client.ts"])
+    if (count !== 1) problems.push(`${name} defines ${count} client brand registries`)
   }
+  expect(problems).toEqual([])
 })

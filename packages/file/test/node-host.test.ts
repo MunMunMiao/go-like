@@ -172,8 +172,12 @@ test("Node host reports injected lock open and shutdown failures without fabrica
     const handle = await newNodeFileStoreHostWithIO(io).acquire(background(), "controlled")
     const failure = await handle.close(background()).catch((value: unknown) => value)
     if (!(failure instanceof Error)) throw new Error("expected shutdown Error")
-    expect(failure).toBe(mode === "unlink" ? unlinkFailure : failure)
-    if (mode === "close") expect(failure.message).toBe("Node File Store lock close failed")
+    if (mode === "close") {
+      expect(failure.message).toBe("Node File Store lock close failed")
+      expect(failure.cause).toBe(closeFailure)
+    } else {
+      expect(failure).toBe(unlinkFailure)
+    }
   }
 })
 

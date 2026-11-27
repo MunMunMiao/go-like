@@ -603,6 +603,49 @@ test("units, logs, metrics, and propagation cover plug faults", async () => {
   expect(carrierReader({ Other: "kept" }).keys()).toEqual(["Other"])
 })
 
+test("a counter record keeps declared attribute values and drops undeclared keys and illegal values", () => {
+  const recorded: { readonly name: string; readonly attributes: object }[] = []
+  const tel = newTelemetry({
+    propagator: null,
+    meterProviders: [
+      {
+        instrument(_scope, descriptor) {
+          return {
+            record(_ctx, _value, attributes) {
+              recorded.push({ name: descriptor.name, attributes })
+            }
+          }
+        }
+      }
+    ]
+  })
+  const ctx = withTelemetry(background(), tel)
+
+  newCounter("coverage.filtered", {
+    attributeKeys: ["tags", "word", "flag", "bad", "n", "mixed"] as const
+  }).add(ctx, 1, {
+    tags: ["a", true, 1],
+    word: "ok",
+    flag: false,
+    bad: { no: true },
+    n: Number.POSITIVE_INFINITY,
+    mixed: [1, Number.NaN],
+    undeclared: "drop"
+  } as never)
+  newCounter("coverage.empty", { attributeKeys: [] as const }).add(ctx, 1, {
+    undeclared: "drop",
+    bad: { no: true }
+  } as never)
+
+  expect(recorded).toEqual([
+    {
+      name: "coverage.filtered",
+      attributes: { tags: ["a", true, 1], word: "ok", flag: false }
+    },
+    { name: "coverage.empty", attributes: {} }
+  ])
+})
+
 test("the recorder covers identity faults, reset, and recordError", () => {
   const recorder = newTelemetryRecorder()
   const parent = recorder.tracerProvider.startSpan(background(), { name: "coverage" }, "parent", {

@@ -40,9 +40,25 @@ Examples lane 每次从当前 immediate `examples/*/package.json` 动态生成 e
 
 直接运行 example workspace 的 `test:e2e` 时，wrapper 会创建 invocation-local root、capability 与 ACK，不会绕过同一注册和 cleanup 协议。直接入口不会构建 package dist；先从仓库根目录执行 `bun run build`，并准备该场景要求的精确 runtime 与 Docker。cwd、script、runtime、registration、scenario 或 cleanup 任一失败都会使命令非零；primary 与 cleanup failures 按发生顺序聚合，已回收残留不会把失败改成通过。
 
+示例共享场景 `e2e/example.ts` 用 `start:prepared` 启动示例，等到 readiness 后发一次探针请求，再停止进程并确认端口已释放。探针是示例根目录的 `e2e.probe.json`，描述一次真实的业务请求，用来证明 `src/main.ts` 把业务处理器挂到了宿主上，而不是只证明进程能启动。缺少这个文件，场景直接失败，不会退回请求 `/`。
+
+| 字段            | 含义                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `method`        | 可选，默认 `GET`，取 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`                                                                                                                                                          |
+| `path`          | 以单个 `/` 开头，可带查询串                                                                                                                                                                                           |
+| `headers`       | 可选，字符串到字符串。有 `body` 且没给 `content-type` 时自动补 `application/json`                                                                                                                                     |
+| `body`          | 可选的 JSON 请求体，`GET` 与 `DELETE` 不允许                                                                                                                                                                          |
+| `body` 里的时间 | 示例的真实组合使用真实时钟，请求体里的时间必须相对现在。写成 `{"$now": 偏移毫秒}`，发送前会换成发送时刻加偏移的整数毫秒时间戳，例如 `{"$now": -1000}` 是一秒前。只允许出现在 `body`，格式必须恰好是这一个键与一个整数 |
+| `status`        | 期望的状态码，必须是 200 到 299，探针只走成功路径，失败路径归单元测试                                                                                                                                                 |
+| `json`          | 响应 JSON 必须包含的子集，不能为空。对象逐键比较，多出的键忽略，数组要求长度相同再逐项比较，其余值严格相等                                                                                                            |
+
+`json` 里只写稳定的业务字段，不要写时间戳、随机 ID 这类每次都变的值。判断标准是：把 `main.ts` 里的处理器换成一个对什么都回 `ok` 的桩，探针必须失败。探针失败的具体原因，包括状态码、字段路径与期望值，在示例目录里直接运行 `bun ../../e2e/example.ts` 时会打印。经过包装器的 `bun run test:e2e` 失败时只给出退出码，不打印原因。使用自己 Docker 场景的七个示例是 `batch-reporting`、`commerce-catalog`、`cybersecurity-alert-triage`、`enterprise-platform-runtime`、`iot-telemetry`、`payments-ledger` 与 `saas-tenant-api`，它们不走共享场景，也不需要探针。`test/e2e-example-probe.test.ts` 校验探针格式，并断言每个使用共享场景的示例都有合法的探针，没有示例带着用不到的探针。
+
 Specialized scenario 的 container/network/volume create 必须通过共享 `OwnedDocker` API 注入 owner+invocation 双标签并先持久发布 resource event。Worker 正常清理 exact pair，root 只对当前 invocation 与已注册 child owners 执行 backstop；label collision 和 foreign resource 不会被 inspect、读取 logs 或删除。Docker logs 默认关闭，仅 authenticated `safe-redacted-logs` 测试权限可读取同一 context 创建的 container，并且只返回固定行数、字符上限且经过 known-secret redaction 的 tail。
 
 Web 的 package-owned `web-node-native` 与 built-dist `web-bridge-dist` 进入默认 suites/all。`vanilla-node`、`hono-node`、`h3-node` 与 `elysia-node` 是显式可选的原生 Fetch Handler 兼容性测试，不对应 go-like 框架桥接包；其中 `h3-node` 使用私有 H3 example 固定的依赖版本，不在运行时追踪 npm `latest`。Framework vendor dependency staging 使用 invocation-scoped secure temp，不写入仓库内 `e2e/node_modules`。
+
+`example-task-docker` 把 `e2e/example-task-docker.test.ts` 登记为显式可选的 Docker 套件，用 `bun e2e/run.ts --suite example-task-docker` 运行，本机约两分钟。它用真实 Docker 验证 `OwnedDocker` 的 owner 加 invocation 双标签、首个资源崩溃后的 backstop、真实 worker SIGKILL、四类标签碰撞与外来 canary 不被触碰，以及密钥 canary 不出现在 Docker 日志、输出、失败信息、IPC、capability、ACK 与临时文件里。它需要 Docker 与本地已有的七个按摘要钉住的镜像，只检查本地是否存在，不会拉取，缺任何一个都会失败，所以不进入默认的 `suites` 与 `all`，也不属于 `providers`。该文件自己创建并清理 Docker 资源，执行器不为它注入套件 owner。它的 fixture 只导入 `e2e/harness`，不依赖已构建的 package dist。`test/e2e-selection.test.ts` 断言 `e2e/` 下每个 `*.test.ts` 都被某个登记的套件运行。
 
 ## 套件布局
 

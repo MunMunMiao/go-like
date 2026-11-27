@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/v1/enrollments",
+  "body": {
+    "requestId": "enroll-1",
+    "learnerId": "learner-1",
+    "courseId": "course-1"
+  },
+  "status": 201,
+  "json": {
+    "requestId": "enroll-1",
+    "learnerId": "learner-1",
+    "courseId": "course-1",
+    "remainingSeats": 9
+  }
+}

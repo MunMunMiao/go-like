@@ -10,7 +10,7 @@
     "e2e/release"
   ],
   "scripts": {
-    "verify": "bun run test:protobuf && bun run fmt:check && bun run lint:check && bun run typecheck && bun run build && bun run test:unit:coverage",
+    "verify": "bun run test:protobuf && bun run fmt:check && bun run lint:check && bun run typecheck && bun run build && bun run release:check && bun run test:unit:coverage",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "lint": "oxlint --fix . && oxfmt . && oxlint --deny-warnings .",
@@ -28,6 +28,7 @@
     "test:parallel": "bun scripts/test-unit-variants.ts parallel",
     "test:stability": "bun scripts/test-unit-variants.ts stability",
     "coverage:verify": "bun scripts/verify-coverage.ts",
+    "release:check": "bun scripts/release.ts check",
     "test:e2e:suites": "bun run build && bun e2e/run.ts --scope suites",
     "test:e2e:providers": "bun run build && bun e2e/run.ts --scope providers",
     "test:e2e:runtimes": "bun run build && bun e2e/run.ts --scope runtimes",

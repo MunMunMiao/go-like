@@ -1,4 +1,11 @@
-import { background, cause, withCancel, withTimeout, type Context } from "../context"
+import {
+  background,
+  cause,
+  deadlineExceeded,
+  withCancel,
+  withTimeout,
+  type Context
+} from "../context"
 import { waitForContext } from "../context"
 import type { ConformanceCase } from "../testing/case"
 
@@ -140,7 +147,10 @@ function normalizeError(value: unknown): Error {
     : Object.freeze(new Error("Cache conformance observed a non-Error rejection"))
 }
 
-/** Runs one operation under a portable conformance-owned Context deadline. */
+/**
+ * Runs one operation under a portable conformance-owned Context deadline. A hung operation
+ * rejects with deadlineExceeded, which callers observing an expected rejection must rethrow.
+ */
 async function bounded<T>(timeoutMs: number, operation: (ctx: Context) => Promise<T>): Promise<T> {
   const timed = withTimeout(background(), timeoutMs)
   try {
@@ -256,20 +266,31 @@ function crudCase<T extends Cache>(subject: CapturedSubject<T>): CacheConformanc
     async run(): Promise<void> {
       const key = "conformance/crud"
       await withCache(subject, key, async function verify(cache): Promise<void> {
-        ensure((await cache.get(background(), key)) === null, "missing get did not return null")
+        ensure(
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) === null,
+          "missing get did not return null"
+        )
         const input = new Uint8Array([1, 2])
-        await cache.put(background(), key, input)
+        await bounded(subject.convergenceTimeoutMs, (ctx) => cache.put(ctx, key, input))
         input[0] = 9
-        const first = await cache.get(background(), key)
+        const first = await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))
         ensure(first?.[0] === 1, "put retained caller-owned bytes")
         if (first !== null) first[0] = 8
-        const second = await cache.get(background(), key)
+        const second = await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))
         ensure(second?.[0] === 1, "get exposed provider-owned bytes")
-        await cache.put(background(), key, new Uint8Array([3]))
-        ensure((await cache.get(background(), key))?.[0] === 3, "put did not replace the value")
-        await cache.delete(background(), key)
-        ensure((await cache.get(background(), key)) === null, "delete did not remove the value")
-        await cache.delete(background(), key)
+        await bounded(subject.convergenceTimeoutMs, (ctx) =>
+          cache.put(ctx, key, new Uint8Array([3]))
+        )
+        ensure(
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key)))?.[0] === 3,
+          "put did not replace the value"
+        )
+        await bounded(subject.convergenceTimeoutMs, (ctx) => cache.delete(ctx, key))
+        ensure(
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) === null,
+          "delete did not remove the value"
+        )
+        await bounded(subject.convergenceTimeoutMs, (ctx) => cache.delete(ctx, key))
       })
     }
   })
@@ -285,24 +306,35 @@ function ttlCase<T extends Cache>(subject: CapturedSubject<T>): CacheConformance
         if (subject.ttlMs === null) {
           let rejected = false
           try {
-            await cache.put(background(), key, new Uint8Array([1]), expiresIn(1))
-          } catch {
+            await bounded(subject.convergenceTimeoutMs, (ctx) =>
+              cache.put(ctx, key, new Uint8Array([1]), expiresIn(1))
+            )
+          } catch (value) {
+            if (value === deadlineExceeded) throw value
             rejected = true
           }
           ensure(rejected, "unsupported ttl was accepted")
-          ensure((await cache.get(background(), key)) === null, "rejected ttl mutated state")
+          ensure(
+            (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) === null,
+            "rejected ttl mutated state"
+          )
           return
         }
         const ttlMs = subject.ttlMs
         ensure(ttlMs !== null, "Cache ttl test duration was missing")
-        await cache.put(background(), key, new Uint8Array([1]), expiresIn(ttlMs))
+        await bounded(subject.convergenceTimeoutMs, (ctx) =>
+          cache.put(ctx, key, new Uint8Array([1]), expiresIn(ttlMs))
+        )
         ensure(
-          (await cache.get(background(), key)) !== null,
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) !== null,
           "ttl value was not immediately visible"
         )
         await expire(subject, ttlMs)
-        ensure((await cache.get(background(), key)) === null, "expired value remained visible")
-        await cache.delete(background(), key)
+        ensure(
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) === null,
+          "expired value remained visible"
+        )
+        await bounded(subject.convergenceTimeoutMs, (ctx) => cache.delete(ctx, key))
       })
     }
   })
@@ -320,12 +352,20 @@ function cancellationCase<T extends Cache>(subject: CapturedSubject<T>): CacheCo
         const expected = cause(canceledContext[0]) ?? canceledContext[0].err()
         let observed: unknown = null
         try {
-          await cache.put(canceledContext[0], key, new Uint8Array([1]))
+          // The provider must receive the caller's canceled Context, so the callback ignores
+          // the bound's own Context while the wait stays bounded.
+          await bounded(subject.convergenceTimeoutMs, () =>
+            cache.put(canceledContext[0], key, new Uint8Array([1]))
+          )
         } catch (value) {
+          if (value === deadlineExceeded) throw value
           observed = value
         }
         ensure(observed === expected, "pre-canceled put did not preserve Context cause")
-        ensure((await cache.get(background(), key)) === null, "pre-canceled put mutated state")
+        ensure(
+          (await bounded(subject.convergenceTimeoutMs, (ctx) => cache.get(ctx, key))) === null,
+          "pre-canceled put mutated state"
+        )
       })
     }
   })
@@ -339,11 +379,17 @@ function sharedWriterCase<T extends Cache>(subject: CapturedSubject<T>): CacheCo
       const caches = freshSharedCaches(subject)
       await useCache(subject, caches[0], async function firstActive(first): Promise<void> {
         await useCache(subject, caches[1], async function secondActive(second): Promise<void> {
-          await first.put(background(), "conformance/shared", new Uint8Array([7]))
+          await bounded(subject.convergenceTimeoutMs, (ctx) =>
+            first.put(ctx, "conformance/shared", new Uint8Array([7]))
+          )
           await waitForValue(second, "conformance/shared", 7, subject.convergenceTimeoutMs)
-          await second.delete(background(), "conformance/shared")
+          await bounded(subject.convergenceTimeoutMs, (ctx) =>
+            second.delete(ctx, "conformance/shared")
+          )
           await waitForValue(first, "conformance/shared", null, subject.convergenceTimeoutMs)
-          await first.delete(background(), "conformance/shared")
+          await bounded(subject.convergenceTimeoutMs, (ctx) =>
+            first.delete(ctx, "conformance/shared")
+          )
         })
       })
     }

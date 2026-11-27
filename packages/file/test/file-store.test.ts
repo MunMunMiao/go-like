@@ -103,12 +103,33 @@ test("failed rename leaves the last complete snapshot readable and stale temp is
     await expect(
       failingStore.write(background(), { key: "unstable", value: new Uint8Array([2]) })
     ).rejects.toBe(failure)
+    expect(await failingStore.read(background(), "unstable")).toBeNull()
+    expect((await failingStore.list(background())).records.map((record) => record.key)).toEqual([
+      "stable"
+    ])
+    // The failed exclusive temp create is still on disk; remove it so the retry can persist.
+    await unlink(join(directory, TempName))
+    const retried = await failingStore.write(background(), {
+      key: "retry",
+      value: new Uint8Array([3])
+    })
+    expect(retried.revision).toBe("2")
+    expect(await failingStore.read(background(), "unstable")).toBeNull()
+    expect((await failingStore.list(background())).records.map((record) => record.key)).toEqual([
+      "retry",
+      "stable"
+    ])
+    const persisted = await readFile(join(directory, SnapshotName), "utf8")
+    expect(persisted).toContain('"key":"stable"')
+    expect(persisted).toContain('"key":"retry"')
+    expect(persisted).not.toContain('"key":"unstable"')
     await stopStore(failingHandle)
     await writeFile(join(directory, TempName), "stale incomplete snapshot")
 
     const recovered = newFileStore(newNodeFileStoreHost(), directory)
     const recoveredHandle = await startStore(recovered)
     expect(await recovered.read(background(), "stable")).not.toBeNull()
+    expect(await recovered.read(background(), "retry")).not.toBeNull()
     expect(await recovered.read(background(), "unstable")).toBeNull()
     await recovered.write(background(), { key: "recovered", value: new Uint8Array([3]) })
     expect(await recovered.read(background(), "recovered")).not.toBeNull()

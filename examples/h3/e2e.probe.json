@@ -1,0 +1,9 @@
+{
+  "method": "GET",
+  "path": "/status",
+  "status": 200,
+  "json": {
+    "framework": "h3",
+    "ok": true
+  }
+}

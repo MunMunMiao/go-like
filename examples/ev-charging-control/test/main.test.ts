@@ -53,6 +53,17 @@ describe("EV charging control", () => {
         requestedKw: 20
       })
     ).toThrow("charging session identity conflict")
+    expect(() =>
+      start(background(), {
+        sessionId: "session-1",
+        stationId: "station-1",
+        connectorId: "connector-1",
+        requestedKw: 80
+      })
+    ).toThrow("charging session identity conflict")
+    expect(repository.sessionCount()).toBe(1)
+    expect(start(background(), command)).toBe(first)
+    expect(first.requestedKw).toBe(20)
   })
 
   test("fails go-like readiness and admission when every station is offline", async () => {

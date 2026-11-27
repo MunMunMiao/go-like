@@ -98,6 +98,8 @@ test("client option reduction revalidates custom snapshots", () => {
     [badClientOption("service", ""), "Client service must be a non-empty string or null"],
     [badClientOption("discovery", {}), "Client discovery must implement Discovery"],
     [badClientOption("selector", {}), "Client selector must implement Selector"],
+    [badClientOption("block", "yes"), "Client block must be a boolean"],
+    [badClientOption("addresses", "not-an-array"), "Client addresses must be an array"],
     [
       badClientOption("addresses", ["https://rpc.example.test/", "https://rpc.example.test/"]),
       "Client addresses must not contain duplicates"
@@ -185,4 +187,30 @@ test("server advertise validates the canonical HTTP host and assigned port", () 
     host: "[::1]",
     port: "443"
   })
+})
+
+test("client options accept RSA and EC private key PEM labels", () => {
+  const certificate = new TextEncoder().encode(
+    "-----BEGIN CERTIFICATE-----\nY2VydA==\n-----END CERTIFICATE-----\n"
+  )
+  for (const label of ["RSA PRIVATE KEY", "EC PRIVATE KEY"]) {
+    const privateKey = new TextEncoder().encode(
+      `-----BEGIN ${label}-----\na2V5\n-----END ${label}-----\n`
+    )
+    const configure = () =>
+      clientOptions([
+        withEndpoint("https://rpc.example.test"),
+        withTLSConfig({
+          serverName: null,
+          caCertificate: null,
+          certificateChain: { encoding: "pem", bytes: certificate },
+          privateKey: { encoding: "pem", bytes: privateKey }
+        })
+      ])
+    expect(configure).not.toThrow()
+    const resolved = configure()
+    const text = new TextDecoder().decode(resolved.tlsConfig?.privateKey?.bytes ?? new Uint8Array())
+    expect(text).toContain(`-----BEGIN ${label}-----`)
+    expect(text).toContain(`-----END ${label}-----`)
+  }
 })

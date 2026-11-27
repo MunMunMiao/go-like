@@ -50,6 +50,73 @@ describe("healthcare appointments", () => {
     ).toBe("booked")
   })
 
+  test("accepts a slot that starts or ends exactly when the same doctor's active slot ends or starts", () => {
+    const repository = newMemoryAppointmentRepository()
+    const book = newBookAppointment(repository, () => 1_000)
+    const earlier = book(background(), {
+      appointmentId: "a-1",
+      doctorId: "doctor-1",
+      patientId: "patient-1",
+      startsAt: 2_000,
+      endsAt: 3_000
+    })
+    const later = book(background(), {
+      appointmentId: "a-2",
+      doctorId: "doctor-1",
+      patientId: "patient-2",
+      startsAt: 3_000,
+      endsAt: 4_000
+    })
+    const before = book(background(), {
+      appointmentId: "a-3",
+      doctorId: "doctor-1",
+      patientId: "patient-3",
+      startsAt: 1_001,
+      endsAt: 2_000
+    })
+
+    expect(earlier).toMatchObject({ status: "booked", startsAt: 2_000, endsAt: 3_000 })
+    expect(later).toMatchObject({ status: "booked", startsAt: 3_000, endsAt: 4_000 })
+    expect(before).toMatchObject({ status: "booked", startsAt: 1_001, endsAt: 2_000 })
+    expect(repository.get(background(), "a-1")?.status).toBe("booked")
+    expect(repository.get(background(), "a-2")?.status).toBe("booked")
+    expect(repository.get(background(), "a-3")?.status).toBe("booked")
+  })
+
+  test("rejects a slot that overlaps the same doctor's active slot by one millisecond", () => {
+    const repository = newMemoryAppointmentRepository()
+    const book = newBookAppointment(repository, () => 1_000)
+    book(background(), {
+      appointmentId: "a-1",
+      doctorId: "doctor-1",
+      patientId: "patient-1",
+      startsAt: 2_000,
+      endsAt: 3_000
+    })
+
+    expect(() =>
+      book(background(), {
+        appointmentId: "a-2",
+        doctorId: "doctor-1",
+        patientId: "patient-2",
+        startsAt: 2_999,
+        endsAt: 4_000
+      })
+    ).toThrow("doctor time conflict")
+    expect(() =>
+      book(background(), {
+        appointmentId: "a-3",
+        doctorId: "doctor-1",
+        patientId: "patient-3",
+        startsAt: 1_001,
+        endsAt: 2_001
+      })
+    ).toThrow("doctor time conflict")
+    expect(repository.get(background(), "a-2")).toBeUndefined()
+    expect(repository.get(background(), "a-3")).toBeUndefined()
+    expect(repository.get(background(), "a-1")?.status).toBe("booked")
+  })
+
   test("releases a cancelled slot and keeps cancellation idempotent", () => {
     const repository = newMemoryAppointmentRepository()
     const book = newBookAppointment(repository, () => 1_000)

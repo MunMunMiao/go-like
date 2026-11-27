@@ -4,7 +4,11 @@ import { circuitOpen, newCircuitBreaker } from "@go-like/core/resilience"
 import { describe, expect, test } from "bun:test"
 import { newCachedAssessTransaction, newFraudRiskMicroservice } from "../src/cache"
 import { newFraudRiskHandler } from "../src/http"
-import { newAssessTransaction, newMemoryFraudSignalsRepository } from "../src/service"
+import {
+  newAssessTransaction,
+  newMemoryFraudSignalsRepository,
+  scoreTransaction
+} from "../src/service"
 
 describe("fraud risk scoring", () => {
   test("approves a low-risk transaction with no triggered reasons", () => {
@@ -46,6 +50,111 @@ describe("fraud risk scoring", () => {
     expect(assessment.score).toBe(100)
     expect(assessment.decision).toBe("decline")
     expect(assessment.reasons).toHaveLength(5)
+  })
+
+  test("approves the highest constructible score below the review threshold", () => {
+    expect(
+      scoreTransaction(
+        {
+          transactionId: "below-review",
+          accountId: "account-1",
+          amountMinor: 1_000,
+          country: "DE",
+          homeCountry: "DE",
+          deviceTrusted: true
+        },
+        { transactionsLastFiveMinutes: 4, declinedLastHour: 0 }
+      )
+    ).toEqual({
+      transactionId: "below-review",
+      score: 30,
+      decision: "approve",
+      reasons: ["velocity_spike"]
+    })
+  })
+
+  test("reviews a score just inside the manual-review band and records both reasons", () => {
+    expect(
+      scoreTransaction(
+        {
+          transactionId: "review-low",
+          accountId: "account-1",
+          amountMinor: 100_000,
+          country: "DE",
+          homeCountry: "DE",
+          deviceTrusted: false
+        },
+        { transactionsLastFiveMinutes: 0, declinedLastHour: 0 }
+      )
+    ).toEqual({
+      transactionId: "review-low",
+      score: 45,
+      decision: "review",
+      reasons: ["high_amount", "untrusted_device"]
+    })
+  })
+
+  test("reviews a high-amount country mismatch and keeps both reasons", () => {
+    expect(
+      scoreTransaction(
+        {
+          transactionId: "review-mid",
+          accountId: "account-1",
+          amountMinor: 100_000,
+          country: "US",
+          homeCountry: "DE",
+          deviceTrusted: true
+        },
+        { transactionsLastFiveMinutes: 0, declinedLastHour: 0 }
+      )
+    ).toEqual({
+      transactionId: "review-mid",
+      score: 50,
+      decision: "review",
+      reasons: ["high_amount", "country_mismatch"]
+    })
+  })
+
+  test("reviews the highest constructible score below the decline threshold", () => {
+    expect(
+      scoreTransaction(
+        {
+          transactionId: "review-high",
+          accountId: "account-1",
+          amountMinor: 1_000,
+          country: "DE",
+          homeCountry: "DE",
+          deviceTrusted: true
+        },
+        { transactionsLastFiveMinutes: 4, declinedLastHour: 2 }
+      )
+    ).toEqual({
+      transactionId: "review-high",
+      score: 55,
+      decision: "review",
+      reasons: ["velocity_spike", "recent_declines"]
+    })
+  })
+
+  test("declines a score that lands exactly on the decline threshold", () => {
+    expect(
+      scoreTransaction(
+        {
+          transactionId: "decline-threshold",
+          accountId: "account-1",
+          amountMinor: 100_000,
+          country: "US",
+          homeCountry: "DE",
+          deviceTrusted: false
+        },
+        { transactionsLastFiveMinutes: 0, declinedLastHour: 0 }
+      )
+    ).toEqual({
+      transactionId: "decline-threshold",
+      score: 70,
+      decision: "decline",
+      reasons: ["high_amount", "country_mismatch", "untrusted_device"]
+    })
   })
 
   test("returns one stable assessment and rejects conflicting transaction reuse", () => {

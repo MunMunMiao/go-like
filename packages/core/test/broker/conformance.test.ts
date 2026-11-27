@@ -6,9 +6,11 @@ import {
   publish as publishUnit,
   registerSubscriberTerminal
 } from "../../src/broker/provider"
-import { background } from "../../src/context"
+import { newBrokerServer } from "../../src/broker/index"
+import { background, withCancelCause } from "../../src/context"
 import { newMemoryBroker } from "../../src/broker/memory/index"
 import { brokerConformance, brokerTelemetryConformance } from "../../src/testing/index"
+import { deferred, turn } from "../support/helpers"
 
 const cases = [
   ...brokerConformance({
@@ -32,6 +34,27 @@ for (const entry of cases) {
     await entry.run()
   })
 }
+
+test("publishes the canonical broker conformance inventory", () => {
+  expect(
+    brokerConformance({
+      async newBroker() {
+        return newMemoryBroker()
+      },
+      topic: "orders",
+      async close() {}
+    }).map((entry) => entry.name)
+  ).toEqual([
+    "string is stable",
+    "publish copies headers and bytes",
+    "invalid publish and a canceled context do no I/O",
+    "subscriber topic is the subscribed topic",
+    "one subscriber receives messages serially",
+    "handler failure terminates the subscription and the server",
+    "unsubscribe drains admitted handlers without following the caller",
+    "each delivery gets a child context that is canceled after it settles"
+  ])
+})
 
 test("broker conformance rejects an invalid subject", () => {
   expect(() => brokerConformance(null as never)).toThrow(TypeError)
@@ -689,4 +712,47 @@ test("a subject bounded-rejection error is reported by identity", async () => {
   if (immediateCase === undefined || delayed === undefined) throw new Error("missing broker case")
   await expect(immediateCase.run()).rejects.toBe(immediate)
   await expect(delayed.run()).rejects.toBe(provider)
+})
+
+test("server stop rejects a canceled caller while an admitted handler keeps draining", async () => {
+  const broker = newMemoryBroker()
+  const release = deferred<void>()
+  let calls = 0
+  const server = newBrokerServer(broker, "orders", async () => {
+    calls += 1
+    await release.promise
+  })
+  const running = server.start(background())
+  await turn()
+  const publishing = broker.publish(background(), "orders", {
+    headers: {},
+    body: new Uint8Array([1])
+  })
+  await turn()
+  expect(calls).toBe(1)
+  const [ctx, cancel] = withCancelCause(background())
+  const reason = new Error("stop caller canceled")
+  const stopping = server.stop(ctx)
+  cancel(reason)
+  const outcome: { current: "pending" | "fulfilled" | Error } = { current: "pending" }
+  void stopping.then(
+    () => {
+      outcome.current = "fulfilled"
+    },
+    (error: unknown) => {
+      outcome.current = error instanceof Error ? error : new Error("non-Error stop rejection")
+    }
+  )
+  await turn()
+  expect(outcome.current).toBe(reason)
+  await broker.publish(background(), "orders", {
+    headers: {},
+    body: new Uint8Array([2])
+  })
+  expect(calls).toBe(1)
+  release.resolve()
+  await publishing
+  await running
+  await server.stop(background())
+  expect(calls).toBe(1)
 })

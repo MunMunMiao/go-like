@@ -166,6 +166,57 @@ async function rawRequestAndWaitForServerClose(port: number, requestText: string
   })
 }
 
+function readAbortedChunked(
+  port: number,
+  path: string
+): Promise<{ body: string; complete: boolean; errorCode: string | undefined }> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (result: {
+      body: string
+      complete: boolean
+      errorCode: string | undefined
+    }): void => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    const outgoing = nodeRequest(
+      { agent: false, host: "127.0.0.1", method: "GET", path, port },
+      (incoming) => {
+        const chunks: Buffer[] = []
+        let errorCode: string | undefined
+        const snapshot = (): {
+          body: string
+          complete: boolean
+          errorCode: string | undefined
+        } => ({
+          body: Buffer.concat(chunks).toString("utf8"),
+          complete: incoming.complete,
+          errorCode
+        })
+        incoming.on("data", (chunk: Buffer) => chunks.push(chunk))
+        incoming.on("error", (error: NodeJS.ErrnoException) => {
+          errorCode = error.code
+          finish(snapshot())
+        })
+        incoming.on("end", () => finish(snapshot()))
+      }
+    )
+    outgoing.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNRESET") {
+        finish({ body: "", complete: false, errorCode: error.code })
+        return
+      }
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+    outgoing.end()
+  })
+}
+
 async function rawRequestUntilClose(
   port: number,
   requestText: string,
@@ -264,6 +315,57 @@ async function rawRequestWithPausedClient(
   })
 }
 
+interface RawCapture {
+  readonly close: () => void
+  readonly text: () => string
+  readonly waitFor: (ready: (response: string) => boolean) => Promise<string>
+}
+
+function openRawRequest(port: number, requestText: string): Promise<RawCapture> {
+  return new Promise((resolve, reject) => {
+    const socket = new Socket()
+    let response = ""
+    let opened = false
+    const listeners = new Set<() => void>()
+    const notify = (): void => {
+      for (const listener of listeners) listener()
+    }
+    socket.setEncoding("utf8")
+    socket.on("data", (chunk: string) => {
+      response += chunk
+      notify()
+    })
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (!opened) reject(error)
+    })
+    socket.connect(port, "127.0.0.1", () => {
+      opened = true
+      socket.write(requestText)
+      resolve({
+        close: () => {
+          socket.destroy()
+        },
+        text: () => response,
+        waitFor(ready) {
+          return new Promise<string>((done) => {
+            const finish = (): void => {
+              clearTimeout(timer)
+              listeners.delete(check)
+              done(response)
+            }
+            const check = (): void => {
+              if (ready(response)) finish()
+            }
+            const timer = setTimeout(finish, 2_000)
+            listeners.add(check)
+            check()
+          })
+        }
+      })
+    })
+  })
+}
+
 function timed<T>(promise: Promise<T>, timeoutMs = 1000): Promise<T> {
   return Promise.race([
     promise,
@@ -288,6 +390,45 @@ async function withBridge(
       server.close((error) => (error ? reject(error) : resolve()))
     )
   }
+}
+
+interface ReadAfterDisconnect {
+  readonly code?: unknown
+  readonly error?: string
+  readonly read?: true
+  readonly signalAborted: boolean
+}
+
+/** Reads the body only after the abort signal fired, so the stream is already destroyed. */
+async function readBodyAfterClientDisconnect(
+  requestText: string,
+  method: "arrayBuffer" | "blob" | "json" | "text" = "text"
+): Promise<ReadAfterDisconnect> {
+  const outcome = Promise.withResolvers<ReadAfterDisconnect>()
+  await withBridge(
+    async (request) => {
+      const aborted = Promise.withResolvers<void>()
+      request.signal.addEventListener("abort", () => aborted.resolve(), { once: true })
+      if (request.signal.aborted) aborted.resolve()
+      await timed(aborted.promise)
+      try {
+        await timed(request[method]())
+        outcome.resolve({ read: true, signalAborted: request.signal.aborted })
+      } catch (error) {
+        outcome.resolve({
+          code: (error as NodeJS.ErrnoException | undefined)?.code,
+          error: error instanceof Error ? error.message : String(error),
+          signalAborted: request.signal.aborted
+        })
+      }
+      return new Response("ignored")
+    },
+    async (port) => {
+      await rawRequestAndDestroy(port, requestText, 10)
+      await timed(outcome.promise, 2_000)
+    }
+  )
+  return await outcome.promise
 }
 
 test("bridges request URL, headers, response headers, and status over node:http", async () => {
@@ -659,6 +800,35 @@ test("rejects a truncated body after a real client disconnect", async () => {
   expect(observed).toEqual({ error: "aborted" })
 })
 
+test("rejects a truncated content-length body when the handler reads after the client disconnects", async () => {
+  const observed = await readBodyAfterClientDisconnect(
+    "POST /truncated-after-disconnect HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello"
+  )
+  expect(observed).toEqual({ code: "ECONNRESET", error: "aborted", signalAborted: true })
+})
+
+test("rejects a truncated chunked body when the handler reads after the client disconnects", async () => {
+  const observed = await readBodyAfterClientDisconnect(
+    "POST /truncated-chunked-after-disconnect HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n"
+  )
+  expect(observed).toEqual({ code: "ECONNRESET", error: "aborted", signalAborted: true })
+})
+
+test("rejects arrayBuffer, blob, and json reads of a truncated body after the client disconnects", async () => {
+  for (const method of ["arrayBuffer", "blob", "json"] as const) {
+    const observed = await readBodyAfterClientDisconnect(
+      `POST /truncated-${method}-after-disconnect HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello`,
+      method
+    )
+    expect({ method, ...observed }).toEqual({
+      method,
+      code: "ECONNRESET",
+      error: "aborted",
+      signalAborted: true
+    })
+  }
+})
+
 test("streams a delayed response body without losing chunks", async () => {
   await withBridge(
     () =>
@@ -701,6 +871,86 @@ test("hands a delayed non-chunked response body to the streaming writer", async 
   )
 })
 
+test("flushes the status line and headers before a held response stream produces a chunk", async () => {
+  let releaseChunk: (() => void) | undefined
+  const chunkGate = new Promise<void>((resolve) => {
+    releaseChunk = resolve
+  })
+  const release = (): void => {
+    releaseChunk?.()
+  }
+  await withBridge(
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await chunkGate
+            controller.enqueue(new TextEncoder().encode("late-chunk"))
+            controller.close()
+          }
+        })
+      ),
+    async (port) => {
+      const capture = await openRawRequest(
+        port,
+        "GET /held-chunk HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+      )
+      try {
+        const received = await capture.waitFor((value) => value.includes("\r\n\r\n"))
+        const headerEnd = received.indexOf("\r\n\r\n")
+        const headers = headerEnd >= 0 ? received.slice(0, headerEnd) : received
+        expect(headers).toMatch(/^HTTP\/1\.1 200 /u)
+        expect(headers.toLowerCase()).toContain("transfer-encoding: chunked")
+        expect(headers.toLowerCase()).not.toContain("content-length:")
+        expect(received).not.toContain("late-chunk")
+        release()
+        const completed = await capture.waitFor((value) => value.includes("late-chunk"))
+        expect(completed).toContain("late-chunk")
+      } finally {
+        release()
+        capture.close()
+      }
+    }
+  )
+})
+
+test("sends the status line and headers when a response stream never produces a chunk", async () => {
+  let releaseHold: (() => void) | undefined
+  const hold = new Promise<void>((resolve) => {
+    releaseHold = resolve
+  })
+  await withBridge(
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await hold
+            controller.close()
+          }
+        })
+      ),
+    async (port) => {
+      const capture = await openRawRequest(
+        port,
+        "GET /silent-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+      )
+      try {
+        const received = await capture.waitFor((value) => value.includes("\r\n\r\n"))
+        const headerEnd = received.indexOf("\r\n\r\n")
+        const headers = headerEnd >= 0 ? received.slice(0, headerEnd) : received
+        const body = headerEnd >= 0 ? received.slice(headerEnd + 4) : received
+        expect(headers).toMatch(/^HTTP\/1\.1 200 /u)
+        expect(headers.toLowerCase()).toContain("transfer-encoding: chunked")
+        expect(headers.toLowerCase()).not.toContain("content-length:")
+        expect(body).toBe("")
+      } finally {
+        releaseHold?.()
+        capture.close()
+      }
+    }
+  )
+})
+
 test("closes a real response stream after a later reader error", async () => {
   await withBridge(
     () =>
@@ -725,6 +975,16 @@ test("closes a real response stream after a later reader error", async () => {
         2000
       )
       expect(response).toContain("first")
+      const headerEnd = response.indexOf("\r\n\r\n")
+      expect(headerEnd).toBeGreaterThan(0)
+      const rawBody = response.slice(headerEnd + 4)
+      expect(rawBody).toContain("5\r\nfirst\r\n")
+      expect(rawBody).not.toContain("0\r\n\r\n")
+
+      const downstream = await timed(readAbortedChunked(port, "/late-stream-error"), 2000)
+      expect(downstream.body).toBe("first")
+      expect(downstream.complete).toBe(false)
+      expect(downstream.errorCode).toBe("ECONNRESET")
     }
   )
 })
@@ -898,6 +1158,76 @@ test("force-closes an unread request body over the drain byte budget", async () 
       )
       expect(response).toMatch(/HTTP\/1\.1 200 /u)
       expect(response).toContain("\r\n\r\nok")
+    }
+  )
+})
+
+test("destroys the keep-alive connection when an unread body exceeds the drain byte budget", async () => {
+  const chunkSize = 256 * 1024
+  const total = 64 * 1024 * 1024 + chunkSize
+  await withBridge(
+    () => new Response("ok"),
+    async (port, server) => {
+      // Bun discards an unread body after the response finishes unless a data
+      // listener already exists, so the drain budget would never observe it.
+      server.prependListener("request", (incoming) => {
+        incoming.on("data", (chunk: Buffer) => {
+          void chunk
+        })
+      })
+      const payload = Buffer.alloc(chunkSize, 7)
+      const outcome = await new Promise<{ closed: boolean; response: string }>(
+        (resolve, reject) => {
+          const socket = new Socket()
+          const chunks: Buffer[] = []
+          let sent = 0
+          let settled = false
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const finish = (closed: boolean): void => {
+            if (settled) return
+            settled = true
+            if (timer !== undefined) clearTimeout(timer)
+            const response = Buffer.concat(chunks).toString("utf8")
+            socket.destroy()
+            resolve({ closed, response })
+          }
+          socket.on("data", (chunk: Buffer) => chunks.push(chunk))
+          socket.once("error", (error: NodeJS.ErrnoException) => {
+            if (error.code === "ECONNRESET" || error.code === "EPIPE") finish(true)
+            else reject(error)
+          })
+          socket.once("close", () => finish(true))
+          const header = `POST /over-budget HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ${total}\r\nConnection: keep-alive\r\n\r\n`
+          socket.connect(port, "127.0.0.1", () => {
+            socket.write(header, () => {
+              const writeMore = (): void => {
+                if (settled || sent >= total) return
+                const size = Math.min(chunkSize, total - sent)
+                let accepted = false
+                try {
+                  accepted = socket.write(size === chunkSize ? payload : payload.subarray(0, size))
+                } catch (error) {
+                  if (settled) return
+                  reject(error)
+                  return
+                }
+                sent += size
+                if (settled) return
+                if (sent >= total) {
+                  timer = setTimeout(() => finish(socket.destroyed), 1000)
+                  return
+                }
+                if (!accepted) socket.once("drain", writeMore)
+                else setImmediate(writeMore)
+              }
+              writeMore()
+            })
+          })
+        }
+      )
+      expect(outcome.response).toMatch(/HTTP\/1\.1 200 /u)
+      expect(outcome.response).toContain("\r\n\r\nok")
+      expect(outcome.closed).toBe(true)
     }
   )
 })

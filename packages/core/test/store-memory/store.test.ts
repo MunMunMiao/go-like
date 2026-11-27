@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { background, cause, withCancel } from "../../src/context"
-import { cursor, expiresIn, ifRevision, limit, prefix } from "../../src/store/index"
+import { cursor, expiresIn, ifAbsent, ifRevision, limit, prefix } from "../../src/store/index"
 
 import { clock, newMemoryStore } from "../../src/store/memory/index"
 
@@ -25,6 +25,24 @@ test("instances are isolated and TTL uses the last injected clock", async () => 
   expect(await first.read(background(), "ttl")).toBeNull()
   expect(await first.delete(background(), "ttl")).toBe(false)
   expect(first.string()).toBe("memory")
+})
+
+test("a write that omits TTL clears the previous expiry and keeps the new value", async () => {
+  let now = 10
+  const store = newMemoryStore(
+    clock(function currentTime(): number {
+      return now
+    })
+  )
+  await store.write(background(), { key: "ttl", value: new Uint8Array([1]) }, expiresIn(5))
+  now = 12
+  const replaced = await store.write(background(), { key: "ttl", value: new Uint8Array([2]) })
+  expect(replaced.expiresAt).toBeNull()
+  now = 16
+  expect(await store.read(background(), "ttl")).toMatchObject({
+    value: new Uint8Array([2]),
+    expiresAt: null
+  })
 })
 
 test("concurrent compare-and-swap admits exactly one writer", async () => {
@@ -82,6 +100,78 @@ test("a successful write or delete folds lazy expiry into the same mutation", as
   expect(await store.delete(background(), "stable")).toBe(true)
   expect(await store.read(background(), "expired-before-write")).toBeNull()
   expect(await store.read(background(), "expired-before-delete")).toBeNull()
+})
+
+test("delete returns false for an expired record that no read has purged", async () => {
+  let now = 10
+  const store = newMemoryStore(
+    clock(function currentTime(): number {
+      return now
+    })
+  )
+  const written = await store.write(
+    background(),
+    { key: "ttl", value: new Uint8Array([1]) },
+    expiresIn(1)
+  )
+  expect(written.expiresAt).toBe(11)
+  now = 11
+  expect(await store.delete(background(), "ttl")).toBe(false)
+})
+
+test("ifAbsent admits a replacement when the only record is expired and unread", async () => {
+  let now = 10
+  const store = newMemoryStore(
+    clock(function currentTime(): number {
+      return now
+    })
+  )
+  const expired = await store.write(
+    background(),
+    { key: "ttl", value: new Uint8Array([1]) },
+    expiresIn(1)
+  )
+  now = 11
+  const written = await store.write(
+    background(),
+    { key: "ttl", value: new Uint8Array([2]) },
+    ifAbsent()
+  )
+  expect(written.revision).not.toBe(expired.revision)
+  expect(written.value).toEqual(new Uint8Array([2]))
+  expect(await store.read(background(), "ttl")).toMatchObject({
+    revision: written.revision,
+    value: new Uint8Array([2])
+  })
+})
+
+test("ifRevision of an expired unread record conflicts with a null actual revision", async () => {
+  let now = 10
+  const store = newMemoryStore(
+    clock(function currentTime(): number {
+      return now
+    })
+  )
+  const expired = await store.write(
+    background(),
+    { key: "ttl", value: new Uint8Array([1]) },
+    expiresIn(1)
+  )
+  now = 11
+  await expect(
+    store.write(
+      background(),
+      { key: "ttl", value: new Uint8Array([2]) },
+      ifRevision(expired.revision)
+    )
+  ).rejects.toMatchObject({
+    name: "StoreConflictError",
+    code: "GO_LIKE_STORE_CONFLICT",
+    key: "ttl",
+    expectedRevision: expired.revision,
+    actualRevision: null
+  })
+  expect(await store.read(background(), "ttl")).toBeNull()
 })
 
 test("cursor is revision and prefix bound and rejects malformed or impossible offsets", async () => {

@@ -9,7 +9,7 @@ function isSourceFile(path: string): boolean {
 describe("struct source portability", () => {
   test("src does not import node: modules", async () => {
     const violations: string[] = []
-    const pattern = /(?:from\s+|require\s*\(\s*)["']node:/
+    const pattern = /(?:from\s+|require\s*\(\s*)["']node:|import\s*\([^)]*["']node:/
     const glob = new Bun.Glob("**/*")
     for await (const relative of glob.scan({ cwd: srcRoot, onlyFiles: true })) {
       if (!isSourceFile(relative)) continue

@@ -8,7 +8,6 @@
   "typings": "src/index.ts",
   "sideEffects": false,
   "publishConfig": {
-    "directory": "dist",
     "access": "public"
   },
   "files": [
@@ -58,10 +57,11 @@
     "./job/provider": "./src/job/provider.ts"
   },
   "scripts": {
+    "prepublishOnly": "echo 'Publish through scripts/release.ts, never from a package directory. See RELEASING.md.' >&2 && exit 1",
     "build": "bun x --bun tsdown --config-loader native",
     "typecheck": "tsc -p tsconfig.test.json --pretty false",
-    "test:unit": "bun test --isolate --no-orphans --path-ignore-patterns=/e2e/ test",
-    "test:unit:coverage": "bun test --isolate --no-orphans --path-ignore-patterns=/e2e/ test --coverage --coverage-dir .artifacts/coverage",
+    "test:unit": "bun test --isolate --no-orphans --path-ignore-patterns='test/e2e/**' test",
+    "test:unit:coverage": "bun test --isolate --no-orphans --path-ignore-patterns='test/e2e/**' test --coverage --coverage-dir .artifacts/coverage",
     "test:e2e:transport": "bun test/e2e/transport-http-node-security.ts",
     "test:e2e:web-native": "tsx test/e2e/web-native-e2e.ts",
     "test:e2e:runtimes": "bun test --isolate --no-orphans test/e2e/*.test.ts && bun test/e2e/package-runtime.ts && tsx test/e2e/package-runtime.ts && bun test/e2e/transport-package-runtime.ts && tsx test/e2e/transport-package-runtime.ts && bun test/e2e/transport-http-portable-runtime.ts && tsx test/e2e/transport-http-portable-runtime.ts && tsx test/e2e/transport-http-package-runtime.ts && bun test/e2e/transport-memory-portable-runtime.ts && tsx test/e2e/transport-memory-portable-runtime.ts && tsx test/e2e/transport-memory-package-runtime.ts && bun test/e2e/web-portable-runtime.ts && tsx test/e2e/web-portable-runtime.ts && tsx test/e2e/web-node-dist-runtime.ts && bun test/e2e/web-native-host-e2e.ts && bun test/e2e/config-dist-runtime.ts && tsx test/e2e/config-dist-runtime.ts && tsx test/e2e/config-node-file-runtime.ts"

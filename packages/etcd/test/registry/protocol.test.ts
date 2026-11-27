@@ -4,9 +4,11 @@ import { expect, test } from "bun:test"
 import { encodeBytes, encodeRecord, type EncodedRecord } from "../../src/registry/codec"
 import { newEtcdClient } from "../../src/index"
 import { captureOptions, operationOptions, type OperationOptions } from "../../src/registry/options"
+import { fakeEtcd } from "./helpers"
 import {
   grantLease,
   keepAlive,
+  owns,
   publish,
   range,
   remove,
@@ -129,6 +131,17 @@ test("publish accepts lost response only after exact ownership readback", async 
   ).rejects.toMatchObject({ code: "GO_LIKE_ETCD_TRANSPORT" })
 })
 
+test("exact ownership readback rejects the same content under another lease", async () => {
+  const signal = new AbortController().signal
+  const current = await record()
+  const occupied = rangeResponse([kv(current.key, current.value, "2")])
+  expect(await owns(scripted(json(occupied)), current, "1", signal)).toBeFalse()
+  await expect(publish(scripted(json({}), json(occupied)), current, "1", signal)).rejects.toThrow(
+    "did not establish exact ownership"
+  )
+  expect(await restore(scripted(json({}), json(occupied)), current, "1", signal)).toBeFalse()
+})
+
 test("restore refuses an occupied identity and remove leaves foreign content untouched", async () => {
   const signal = new AbortController().signal
   const current = await record()
@@ -180,4 +193,68 @@ test("restore and remove resolve ambiguous transaction responses by exact readba
       signal
     )
   ).rejects.toMatchObject({ code: "GO_LIKE_ETCD_TRANSPORT" })
+})
+
+/** Reads one scripted transaction body, then returns its response. */
+function captured(value: unknown, bodies: unknown[]): Step {
+  return async function response(request: Request): Promise<Response> {
+    bodies.push(await request.json())
+    return Response.json(value)
+  }
+}
+
+test("restore and remove transactions compare ownership with EQUAL", async () => {
+  const signal = new AbortController().signal
+  const current = await record()
+  const bodies: unknown[] = []
+  const key = encodeBytes(current.key)
+  const value = encodeBytes(current.value)
+  expect(
+    await restore(
+      scripted(captured({}, bodies), json(rangeResponse([kv(current.key, "foreign", "2")]))),
+      current,
+      "1",
+      signal
+    )
+  ).toBeFalse()
+  await remove(
+    scripted(captured({}, bodies), json(rangeResponse([kv(current.key, "foreign", "2")]))),
+    current,
+    signal
+  )
+  expect(bodies).toEqual([
+    {
+      compare: [{ target: "CREATE", result: "EQUAL", key, create_revision: "0" }],
+      success: [{ request_put: { key, value, lease: "1" } }],
+      failure: [{ request_range: { key } }]
+    },
+    {
+      compare: [{ target: "VALUE", result: "EQUAL", key, value }],
+      success: [{ request_delete_range: { key } }],
+      failure: [{ request_range: { key } }]
+    }
+  ])
+})
+
+test("restore and remove leave an unmatched record uncommitted", async () => {
+  const signal = new AbortController().signal
+  const current = await record()
+  const etcd = fakeEtcd()
+  const captured = captureOptions(
+    newEtcdClient({ fetch: etcd.fetch, address: "https://etcd.example" })
+  )
+  const options = operationOptions(captured, captured.common, 50)
+  expect(await restore(options, current, "1", signal)).toBeTrue()
+  expect(etcd.entry(current.key)?.value).toBe(current.value)
+
+  etcd.putRaw(current.key, "foreign")
+  expect(await restore(options, current, "1", signal)).toBeFalse()
+  expect(etcd.entry(current.key)?.value).toBe("foreign")
+
+  await remove(options, current, signal)
+  expect(etcd.entry(current.key)?.value).toBe("foreign")
+
+  etcd.putRaw(current.key, current.value)
+  await remove(options, current, signal)
+  expect(etcd.entry(current.key)).toBeNull()
 })

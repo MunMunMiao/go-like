@@ -162,6 +162,101 @@ describe("digital identity verification", () => {
     expect(provider.calls()).toBe(1)
   })
 
+  test("rejects a replay that changes only the provider", async () => {
+    const firstProvider = newMemoryIdentityProvider({
+      providerId: "provider-a",
+      decisionsByDigest: { [verifiedDigest]: "verified" }
+    })
+    const secondProvider = newMemoryIdentityProvider({
+      providerId: "provider-b",
+      decisionsByDigest: { [verifiedDigest]: "rejected" }
+    })
+    const service = newDigitalIdentityService({
+      providers: [firstProvider, secondProvider],
+      allowedProviderIds: ["provider-a", "provider-b"],
+      timeoutMs: 100
+    })
+    const first = await service.handler(
+      new Request("https://example.test/v1/identity-verifications", {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: "provider-replay",
+          applicantReference: "applicant-1",
+          providerId: "provider-a",
+          documentDigest: verifiedDigest
+        })
+      })
+    )
+    expect(first.status).toBe(201)
+    expect(await first.json()).toEqual({
+      requestId: "provider-replay",
+      applicantReference: "applicant-1",
+      providerId: "provider-a",
+      decision: "verified"
+    })
+
+    const conflict = await service.handler(
+      new Request("https://example.test/v1/identity-verifications", {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: "provider-replay",
+          applicantReference: "applicant-1",
+          providerId: "provider-b",
+          documentDigest: verifiedDigest
+        })
+      })
+    )
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toEqual({
+      code: "identity_verification_rejected",
+      message: "identity request conflict"
+    })
+    expect(firstProvider.calls()).toBe(1)
+    expect(secondProvider.calls()).toBe(0)
+  })
+
+  test("rejects a replay that changes only the applicant reference", async () => {
+    const provider = newMemoryIdentityProvider({
+      providerId: "trusted-eu",
+      decisionsByDigest: { [verifiedDigest]: "verified" }
+    })
+    const service = newDigitalIdentityService({
+      providers: [provider],
+      allowedProviderIds: ["trusted-eu"],
+      timeoutMs: 100
+    })
+    const first = await service.handler(
+      new Request("https://example.test/v1/identity-verifications", {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: "reference-replay",
+          applicantReference: "applicant-1",
+          providerId: "trusted-eu",
+          documentDigest: verifiedDigest
+        })
+      })
+    )
+    expect(first.status).toBe(201)
+
+    const conflict = await service.handler(
+      new Request("https://example.test/v1/identity-verifications", {
+        method: "POST",
+        body: JSON.stringify({
+          requestId: "reference-replay",
+          applicantReference: "applicant-2",
+          providerId: "trusted-eu",
+          documentDigest: verifiedDigest
+        })
+      })
+    )
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toEqual({
+      code: "identity_verification_rejected",
+      message: "identity request conflict"
+    })
+    expect(provider.calls()).toBe(1)
+  })
+
   test("validates command and provider construction boundaries", () => {
     expect(() =>
       validateIdentityCommand({

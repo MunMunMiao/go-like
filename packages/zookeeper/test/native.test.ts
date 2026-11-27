@@ -481,4 +481,45 @@ describe("native ZooKeeper adapter", function nativeAdapter(): void {
       exact
     )
   })
+
+  test("marks SESSION_EXPIRED (-112) retryable for connect, get, create, and remove", async function sessionExpiredIsRetryable() {
+    const signal = new AbortController().signal
+
+    const connectClient = newNativeZookeeperClient(options())
+    latest().synchronousErrors.set("connect", coded(-112))
+    await expect(connectClient.connect(signal)).rejects.toMatchObject({
+      operation: "connect",
+      nativeCode: -112,
+      retryable: true
+    })
+
+    const readClient = newNativeZookeeperClient(options())
+    latest().callbackErrors.set("data", coded(-112))
+    await expect(readClient.data("/x", signal)).rejects.toMatchObject({
+      operation: "data",
+      nativeCode: -112,
+      retryable: true
+    })
+
+    const createClient = newNativeZookeeperClient(options())
+    latest().callbackErrors.set("mutate", coded(-112))
+    await expect(
+      createClient.mutate(
+        [{ kind: "create-ephemeral", path: "/x", data: new Uint8Array([1]) }],
+        signal
+      )
+    ).rejects.toMatchObject({
+      operation: "mutate",
+      nativeCode: -112,
+      retryable: true
+    })
+
+    const removeClient = newNativeZookeeperClient(options())
+    latest().callbackErrors.set("remove", coded(-112))
+    await expect(removeClient.remove("/x", signal)).rejects.toMatchObject({
+      operation: "remove",
+      nativeCode: -112,
+      retryable: true
+    })
+  })
 })

@@ -30,7 +30,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-يشغّل `bun run verify` بالترتيب `test:protobuf` و`fmt:check` و`lint:check` و`typecheck` و`build` و`test:unit:coverage`. تشغّل مرحلة التغطية كل script تغطية للجذر وworkspace وتنتهي بـ `coverage:verify`. `examples/payments-ledger` هو استثناء نطاق الوحدة الذي يشغّل script تغطيته أيضاً سيناريو PostgreSQL وNATS ولذلك يحتاج إلى Docker.
+يشغّل `bun run verify` بالترتيب `test:protobuf` و`fmt:check` و`lint:check` و`typecheck` و`build` و`release:check` و`test:unit:coverage`. تشغّل مرحلة التغطية كل script تغطية للجذر وworkspace وتنتهي بـ `coverage:verify`. `examples/payments-ledger` هو استثناء نطاق الوحدة الذي يشغّل script تغطيته أيضاً سيناريو PostgreSQL وNATS ولذلك يحتاج إلى Docker.
 
 يصلح `fmt` التنسيق. يطبّق `lint` إصلاحات Oxlint الآمنة، وينسّق النتيجة، وينجح فقط مع صفر من التحذيرات:
 
@@ -47,6 +47,7 @@ bun run fmt:check
 bun run lint:check
 bun run typecheck
 bun run build
+bun run release:check
 bun run test:unit
 bun run test:unit:coverage
 bun run test:parallel

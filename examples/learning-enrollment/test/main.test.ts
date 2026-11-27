@@ -73,6 +73,30 @@ describe("learning enrollment", () => {
     })
   })
 
+  test("enrolls the same learner in a second course and reserves one seat in each", async () => {
+    const service = newLearningEnrollmentService(Object.freeze({ algorithms: 2, compilers: 2 }))
+    await withRunningCapacity(service, async function verify(): Promise<void> {
+      const first = await enroll(service, "r-1", "learner-one", "algorithms")
+      expect(first.status).toBe(201)
+      expect(await first.json()).toEqual({
+        requestId: "r-1",
+        learnerId: "learner-one",
+        courseId: "algorithms",
+        remainingSeats: 1
+      })
+      const second = await enroll(service, "r-2", "learner-one", "compilers")
+      expect(second.status).toBe(201)
+      expect(await second.json()).toEqual({
+        requestId: "r-2",
+        learnerId: "learner-one",
+        courseId: "compilers",
+        remainingSeats: 1
+      })
+      expect(service.capacity.remaining(background(), "algorithms")).toBe(1)
+      expect(service.capacity.remaining(background(), "compilers")).toBe(1)
+    })
+  })
+
   test("rejects conflicting reuse of an enrollment request id", async () => {
     const service = newLearningEnrollmentService(Object.freeze({ architecture: 1, databases: 1 }))
     await withRunningCapacity(service, async function verify(): Promise<void> {

@@ -104,16 +104,19 @@ describe("Kratos-style config watchers", () => {
     })
     const config = mutable.config
     await config.load(background())
-    const releases: ConfigValue[] = []
+    const releases: Array<ConfigValue | null> = []
     config.watch("feature", function changed(_key, value) {
-      const loaded = value.load()
-      if (loaded !== null) releases.push(loaded)
+      releases.push(value.load())
     })
 
     document = {}
     await mutable.change()
+    expect(releases).toEqual([])
+
     document = { feature: { release: 1 } }
     await mutable.change()
+    expect(releases).toEqual([])
+
     document = { feature: { release: 2 } }
     await mutable.change()
     expect(releases).toEqual([{ release: 2 }])
@@ -164,6 +167,58 @@ describe("Kratos-style config watchers", () => {
     value = 3
     await mutable.change()
     expect(calls).toEqual(["throw", "reject"])
+    await config.close(background())
+  })
+
+  test("does not notify again when the same new value is published again", async () => {
+    let document: ConfigObject = { service: { labels: { a: 1, b: 2 } } }
+    const mutable = mutableConfig("repeat", async function load() {
+      return { value: document, revision: null }
+    })
+    const config = mutable.config
+    await config.load(background())
+    const calls: Array<ConfigValue | null> = []
+    config.watch("service.labels", function changed(_key, value) {
+      calls.push(value.load())
+    })
+
+    document = { service: { labels: { a: 1, b: 3 } } }
+    await mutable.change()
+    expect(calls).toEqual([{ a: 1, b: 3 }])
+
+    document = { service: { labels: { b: 3, a: 1 } } }
+    await mutable.change()
+    expect(calls).toEqual([{ a: 1, b: 3 }])
+    await config.close(background())
+  })
+
+  test("does not notify when a deleted key returns with the last published value", async () => {
+    let document: ConfigObject = { feature: { release: 1 } }
+    const mutable = mutableConfig("restored", async function load() {
+      return { value: document, revision: null }
+    })
+    const config = mutable.config
+    await config.load(background())
+    const calls: Array<ConfigValue | null> = []
+    config.watch("feature", function changed(_key, value) {
+      calls.push(value.load())
+    })
+
+    document = { feature: { release: 2 } }
+    await mutable.change()
+    expect(calls).toEqual([{ release: 2 }])
+
+    document = {}
+    await mutable.change()
+    expect(calls).toEqual([{ release: 2 }])
+
+    document = { feature: { release: 2 } }
+    await mutable.change()
+    expect(calls).toEqual([{ release: 2 }])
+
+    document = { feature: { release: 3 } }
+    await mutable.change()
+    expect(calls).toEqual([{ release: 2 }, { release: 3 }])
     await config.close(background())
   })
 

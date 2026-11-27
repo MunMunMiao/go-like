@@ -99,6 +99,31 @@ test("serves GET and HEAD with registry-native content metadata", async () => {
   expect(head.headers.get("Content-Length")).toBe(get.headers.get("Content-Length"))
 })
 
+test("sets Content-Length to the UTF-8 byte length of a multibyte scrape for GET and HEAD", async () => {
+  const registry = new Registry()
+  const counter = new Counter({
+    name: "go_like_users_total",
+    help: "Users.",
+    labelNames: ["user"],
+    registers: [registry]
+  })
+  counter.inc({ user: "张" })
+  const handler = createPrometheusHandler(registry)
+
+  const get = await handler(new Request("https://service.test/metrics"))
+  const payload = await get.text()
+  const utf8Bytes = new TextEncoder().encode(payload).byteLength
+  expect(payload).toContain('user="张"')
+  expect(utf8Bytes).toBeGreaterThan(payload.length)
+  expect(get.status).toBe(200)
+  expect(get.headers.get("Content-Length")).toBe(String(utf8Bytes))
+
+  const head = await handler(new Request("https://service.test/metrics", { method: "HEAD" }))
+  expect(head.status).toBe(200)
+  expect(await head.text()).toBe("")
+  expect(head.headers.get("Content-Length")).toBe(String(utf8Bytes))
+})
+
 test("tracks an official OpenMetrics registry content type", async () => {
   const registry = new Registry<OpenMetricsContentType>()
   registry.setContentType(Registry.OPENMETRICS_CONTENT_TYPE)

@@ -497,6 +497,102 @@ describe("cybersecurity alert triage", () => {
     }
   })
 
+  test("rejects a same alertId replay that changes malwareConfidence", async () => {
+    const config = newTriageConfig(rules)
+    const triage = newTriageAlert(config, newTriageReadiness(config), newMemoryAlertTriageLedger())
+    await config.load(background())
+    const alert = Object.freeze({
+      alertId: "alert-malware-conflict",
+      source: "endpoint" as const,
+      failedAttempts: 0,
+      malwareConfidence: 10,
+      privileged: false
+    })
+    const originalFetch = globalThis.fetch
+    try {
+      const first = await triage(background(), alert)
+      expect(first.malwareConfidence).toBe(10)
+      let conflict: unknown
+      try {
+        await triage(background(), { ...alert, malwareConfidence: 95 })
+      } catch (error) {
+        conflict = error
+      }
+      expect(conflict).toBeInstanceOf(Error)
+      expect((conflict as Error).message).toBe("alertId already used by different alert facts")
+      expect(isAlertIdConflict(conflict)).toBeTrue()
+      expect(await triage(background(), alert)).toEqual(first)
+
+      const response = await newSecurityTriageHandler(triage)(
+        new Request("https://example.test/v1/security/alerts/triage", {
+          method: "POST",
+          body: JSON.stringify({ ...alert, malwareConfidence: 95 })
+        })
+      )
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ code: "security_triage_rejected" })
+
+      const stored = triageSecurityAlert(alert, rules)
+      const fake = fakeTriageEtcd(storedRow(stored))
+      globalThis.fetch = installFetch(fake.fetch)
+      const ledger = newEtcdAlertTriageLedger({ client: triageClient(), configKey: "unused" })
+      expect(await ledger.record(background(), stored)).toEqual(stored)
+      let etcdConflict: unknown
+      try {
+        await ledger.record(
+          background(),
+          triageSecurityAlert({ ...alert, malwareConfidence: 95 }, rules)
+        )
+      } catch (error) {
+        etcdConflict = error
+      }
+      expect(etcdConflict).toBeInstanceOf(Error)
+      expect((etcdConflict as Error).message).toBe("alertId already used by different alert facts")
+      expect(isAlertIdConflict(etcdConflict)).toBeTrue()
+    } finally {
+      globalThis.fetch = originalFetch
+      await config.close(background())
+    }
+  })
+
+  test("rejects a same alertId replay that changes source", async () => {
+    const config = newTriageConfig(rules)
+    const triage = newTriageAlert(config, newTriageReadiness(config), newMemoryAlertTriageLedger())
+    await config.load(background())
+    const alert = Object.freeze({
+      alertId: "alert-source-conflict",
+      source: "network" as const,
+      failedAttempts: 0,
+      malwareConfidence: 0,
+      privileged: false
+    })
+    try {
+      const first = await triage(background(), alert)
+      expect(first.source).toBe("network")
+      let conflict: unknown
+      try {
+        await triage(background(), { ...alert, source: "identity" })
+      } catch (error) {
+        conflict = error
+      }
+      expect(conflict).toBeInstanceOf(Error)
+      expect((conflict as Error).message).toBe("alertId already used by different alert facts")
+      expect(isAlertIdConflict(conflict)).toBeTrue()
+      expect(await triage(background(), alert)).toEqual(first)
+
+      const response = await newSecurityTriageHandler(triage)(
+        new Request("https://example.test/v1/security/alerts/triage", {
+          method: "POST",
+          body: JSON.stringify({ ...alert, source: "identity" })
+        })
+      )
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ code: "security_triage_rejected" })
+    } finally {
+      await config.close(background())
+    }
+  })
+
   test("fails closed on persisted decisions that no valid rule set can produce", async () => {
     const invalid: readonly TriageDecision[] = [
       {

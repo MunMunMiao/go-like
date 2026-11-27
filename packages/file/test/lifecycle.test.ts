@@ -237,3 +237,118 @@ test("start resolves before a downstream server reads the store", async () => {
     await running
   })
 })
+
+test("stop drains an admitted write before releasing the directory", async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const events: string[] = []
+  let released = false
+  const host: FileStoreHost = {
+    async acquire() {
+      return {
+        async close() {
+          released = true
+          events.push("close")
+        },
+        async read() {
+          events.push("read")
+          return null
+        },
+        async write() {
+          events.push("write")
+          entered.resolve()
+          await release.promise
+          if (released) throw new Error("write after directory release")
+        },
+        async rename() {
+          if (released) throw new Error("rename after directory release")
+          events.push("rename")
+        },
+        async remove() {
+          events.push("remove")
+          return false
+        }
+      }
+    }
+  }
+  const store = newFileStore(host, "controlled")
+  const handle = await startStore(store)
+  const written = store.write(background(), { key: "admitted", value: new Uint8Array([7]) })
+  await entered.promise
+  const stopping = store.stop(background())
+  expect(events).toEqual(["remove", "read", "write"])
+
+  release.resolve()
+  const record = await written
+  await stopping
+  await handle.running
+
+  expect(record.key).toBe("admitted")
+  expect(record.value).toEqual(new Uint8Array([7]))
+  expect(events).toEqual(["remove", "read", "write", "rename", "remove", "close"])
+  await expect(store.read(background(), "admitted")).rejects.toMatchObject({
+    operation: "read",
+    state: "stopped"
+  })
+})
+
+test("stop preserves an admitted write failure and aggregates directory cleanup failures", async () => {
+  const writeFailure = new Error("write failed")
+  const removeFailure = new Error("remove failed")
+  const closeFailure = new Error("close failed")
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const events: string[] = []
+  let removes = 0
+  let released = false
+  const host: FileStoreHost = {
+    async acquire() {
+      return {
+        async close() {
+          released = true
+          events.push("close")
+          throw closeFailure
+        },
+        async read() {
+          events.push("read")
+          return null
+        },
+        async write() {
+          events.push("write")
+          entered.resolve()
+          await release.promise
+          if (released) throw new Error("write after directory release")
+          events.push("write-failed")
+          throw writeFailure
+        },
+        async rename() {
+          events.push("rename")
+        },
+        async remove() {
+          removes += 1
+          events.push("remove")
+          if (removes === 1) return false
+          throw removeFailure
+        }
+      }
+    }
+  }
+  const store = newFileStore(host, "controlled")
+  await startStore(store)
+  const written = store.write(background(), { key: "admitted", value: new Uint8Array([1]) })
+  await entered.promise
+  const writeResult = written.catch((value: unknown) => value)
+  const stopResult = store.stop(background()).catch((value: unknown) => value)
+  expect(events).toEqual(["remove", "read", "write"])
+
+  release.resolve()
+  expect(await writeResult).toBe(writeFailure)
+  const failure = await stopResult
+  if (!(failure instanceof AggregateError)) throw new Error("expected aggregate shutdown failure")
+  expect(failure.errors).toEqual([removeFailure, closeFailure])
+  expect(events).toEqual(["remove", "read", "write", "write-failed", "remove", "close"])
+  await expect(store.read(background(), "admitted")).rejects.toMatchObject({
+    operation: "read",
+    state: "failed"
+  })
+})

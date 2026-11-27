@@ -100,6 +100,32 @@ describe("cold-chain monitoring", () => {
     }
   })
 
+  test("rejects a same-sequence same-temperature reading from a different sensor", async () => {
+    const config = newTemperatureConfig({ minimumC: 2, maximumC: 8 })
+    const monitor = newMonitorTemperature(config, newMemoryTemperatureLedger())
+    await config.load(background())
+    const reading = {
+      shipmentId: "shipment-sensor",
+      sensorId: "sensor-a",
+      sequence: 2,
+      temperatureC: 5
+    }
+    try {
+      const recorded = monitor(background(), reading)
+      expect(() =>
+        monitor(background(), {
+          shipmentId: "shipment-sensor",
+          sensorId: "sensor-b",
+          sequence: 2,
+          temperatureC: 5
+        })
+      ).toThrow("reading sequence is stale or conflicting")
+      expect(monitor(background(), reading)).toEqual(recorded)
+    } finally {
+      await config.close(background())
+    }
+  })
+
   test("refuses monitoring before Config loads a value", () => {
     const config = newTemperatureConfig({ minimumC: 2, maximumC: 8 })
     const monitor = newMonitorTemperature(config, newMemoryTemperatureLedger())

@@ -42,6 +42,26 @@ test("record input and output snapshots detach bytes and metadata", () => {
   expect(snapshotStoreRecordInput({ key: "key", value: new Uint8Array() }).metadata).toEqual({})
 })
 
+test("record snapshots sort metadata keys by Unicode code point", () => {
+  const metadata = { "\u{10000}": "x", "\ue000": "y", a: "z" }
+  const input = snapshotStoreRecordInput({ key: "key", value: new Uint8Array([1]), metadata })
+  const output = snapshotStoreRecord({
+    key: "key",
+    value: new Uint8Array([1]),
+    metadata,
+    revision: "1",
+    expiresAt: null
+  })
+  const codePointOrder = ["a", "\ue000", "\u{10000}"]
+  const inputMetadata = input.metadata
+  if (inputMetadata === undefined) throw new TypeError("snapshot metadata is missing")
+
+  expect(Object.keys(inputMetadata)).toEqual(codePointOrder)
+  expect(Object.keys(output.metadata)).toEqual(codePointOrder)
+  expect(inputMetadata).toEqual({ a: "z", "\ue000": "y", "\u{10000}": "x" })
+  expect(output.metadata).toEqual({ a: "z", "\ue000": "y", "\u{10000}": "x" })
+})
+
 test("page snapshots reject duplicates and sort by Unicode code point", () => {
   const first = record("\u{10000}")
   const second = record("\ue000")

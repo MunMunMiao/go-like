@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/permits",
+  "body": {
+    "applicationId": "permit-1",
+    "applicantId": "citizen-1",
+    "permitType": "renovation",
+    "documents": ["identity", "site-plan"]
+  },
+  "status": 202,
+  "json": {
+    "applicationId": "permit-1",
+    "applicantId": "citizen-1",
+    "permitType": "renovation",
+    "documents": ["identity", "site-plan"],
+    "status": "pending",
+    "missingDocuments": []
+  }
+}

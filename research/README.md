@@ -29,6 +29,7 @@
 - [0007：Broker、Event 与原生消息语义](adr/0007-broker-event-native-semantics.md)
 - [0008：服务声明、分派与自动注册](adr/0008-service-declaration-and-registration.md)
 - [0009：单一 core 包](adr/0009-single-core-package.md)
+- [0010：发布流程](adr/0010-release-process.md)
 
 ## 验证方法与实验
 

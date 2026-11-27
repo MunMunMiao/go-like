@@ -78,6 +78,25 @@ test("rejects stream option values outside their integer ranges", () => {
   expect(() => maxSendMessageBytes(1.5)).toThrow(RangeError)
 })
 
+test("rejects a streamKeepAlive above 2147483647 with a RangeError", () => {
+  const message = "server streamKeepAlive must be an integer between 0 and 2147483647"
+  for (const value of [
+    2_147_483_648,
+    Number.MAX_SAFE_INTEGER,
+    Number.POSITIVE_INFINITY,
+    Number.NaN
+  ]) {
+    let caught: unknown
+    try {
+      streamKeepAlive(value)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(RangeError)
+    expect(caught).toEqual(expect.objectContaining({ message }))
+  }
+})
+
 test("rethrows a ServiceError raised while reading the request body", async () => {
   const failure = serviceError("invalid_request", "nope", 400)
   const fake = {

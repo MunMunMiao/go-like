@@ -257,7 +257,23 @@ test.each(Object.keys(CleanupLabels) as CleanupActionName[])(
       expect(events).toContain("webTerminateWait")
     }
 
-    expect(() => finalizeWithCleanup(null, failures, "short lifecycle")).toThrow()
+    const laterCleanup = new Error("later cleanup")
+    let reported: unknown = null
+    try {
+      finalizeWithCleanup(
+        null,
+        [...failures, { label: "later", error: laterCleanup }],
+        "short lifecycle"
+      )
+    } catch (error) {
+      reported = error
+    }
+    expect(reported).toBeInstanceOf(AggregateError)
+    expect((reported as AggregateError).message).toBe("short lifecycle")
+    expect((reported as AggregateError).errors).toEqual([
+      ...failures.map((failure) => failure.error),
+      laterCleanup
+    ])
     const primary = new Error("primary")
     let aggregate: unknown = null
     try {

@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/transcode-jobs",
+  "status": 201,
+  "body": {
+    "jobId": "job-1",
+    "inputUrl": "https://media.example/input.mov",
+    "profile": "video-720p",
+    "durationSeconds": 60
+  },
+  "json": {
+    "jobId": "job-1",
+    "inputUrl": "https://media.example/input.mov",
+    "profile": "video-720p",
+    "durationSeconds": 60,
+    "outputKey": "transcoded/job-1.mp4",
+    "status": "completed"
+  }
+}

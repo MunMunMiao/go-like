@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/v1/disruptions/resolve",
+  "body": { "caseId": "case-demo", "outcome": "rebooked" },
+  "status": 200,
+  "json": {
+    "outcome": "rebooked",
+    "status": "resolved",
+    "providerEndpoint": "https://rebooking-a.example.test/"
+  }
+}

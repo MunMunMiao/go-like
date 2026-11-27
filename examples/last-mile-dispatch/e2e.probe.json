@@ -1,0 +1,7 @@
+{
+  "method": "POST",
+  "path": "/v1/dispatches",
+  "body": { "deliveryId": "delivery-demo", "requiredCapacity": 2 },
+  "status": 201,
+  "json": { "deliveryId": "delivery-demo", "courierId": "courier-small", "remainingCapacity": 0 }
+}

@@ -405,6 +405,29 @@ test("union declaration order matches the interpreter", () => {
       { kind: "b", s: "ok" }
     ],
     [
+      "branch value under another wire key",
+      struct.discriminatedUnion("type", [
+        struct.object({ type: struct.literal("text").alias("kind"), body: struct.string() }),
+        struct.object({
+          type: struct.literal("count").alias("event_type"),
+          count: struct.number()
+        })
+      ]),
+      { count: 1, event_type: "count", kind: "count" }
+    ],
+    [
+      "branch value under another wire key on an island option",
+      struct.discriminatedUnion("type", [
+        struct.object({ type: struct.literal("text").alias("kind"), body: struct.string() }),
+        struct.object({
+          at: struct.date(),
+          count: struct.number(),
+          type: struct.literal("count").alias("event_type")
+        })
+      ]),
+      { at: "2020-01-01T00:00:00.000Z", count: 1, event_type: "count", kind: "count" }
+    ],
+    [
       "undefined discriminator value",
       struct.discriminatedUnion("kind", [
         struct.object({ kind: struct.literal("a"), n: struct.number() }),
@@ -750,4 +773,32 @@ test(`seeded differential fast path matches interpreter seed ${DIFFERENTIAL_SEED
       }
     }
   }
+})
+
+test("struct.parse matches a literal with same-value equality", () => {
+  const [zeroError, zeroValue] = struct.parse(struct.literal(0), -0)
+  expect(zeroError).toBeInstanceOf(StructError)
+  expect(zeroError?.issues[0]).toMatchObject({
+    code: "invalid_literal",
+    message: "Expected 0 at <root>, received 0"
+  })
+  expect(Object.is(zeroError?.issues[0]?.received, -0)).toBe(true)
+  expect(zeroValue).toBeUndefined()
+
+  const [negativeError, negativeValue] = struct.parse(struct.literal(-0), 0)
+  expect(negativeError).toBeInstanceOf(StructError)
+  expect(negativeError?.issues[0]?.code).toBe("invalid_literal")
+  expect(Object.is(negativeError?.issues[0]?.received, 0)).toBe(true)
+  expect(negativeValue).toBeUndefined()
+
+  const [keptError, keptValue] = struct.parse(struct.literal(-0), -0)
+  expect(keptError).toBeNull()
+  expect(keptValue).toBe(-0)
+
+  const [nanError, nanValue] = struct.parse(struct.literal(NaN), NaN)
+  expect(nanError).toBeNull()
+  expect(nanValue).toBe(NaN)
+
+  expect(struct.parse(struct.literal(null), null)).toEqual([null, null])
+  expect(struct.parse(struct.literal(false), false)).toEqual([null, false])
 })

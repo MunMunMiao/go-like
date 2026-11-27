@@ -1,0 +1,13 @@
+{
+  "method": "POST",
+  "path": "/v1/prescriptions/rx-demo/dispense",
+  "body": { "requestId": "demo-1" },
+  "status": 200,
+  "json": {
+    "prescriptionId": "rx-demo",
+    "patientId": "patient-demo",
+    "drugCode": "drug-a",
+    "quantity": 2,
+    "status": "dispensed"
+  }
+}

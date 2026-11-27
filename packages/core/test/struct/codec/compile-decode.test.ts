@@ -412,6 +412,38 @@ test("discriminated union follows the wire key and does not try later keys", () 
   )
 })
 
+test("discriminated union rejects a branch value stored under another branch wire key", () => {
+  const pure = struct.discriminatedUnion("type", [
+    struct.object({ type: struct.literal("text").alias("kind"), body: struct.string() }),
+    struct.object({ type: struct.literal("count").alias("event_type"), count: struct.number() })
+  ])
+  const withIsland = struct.discriminatedUnion("type", [
+    struct.object({ type: struct.literal("text").alias("kind"), body: struct.string() }),
+    struct.object({
+      type: struct.literal("count").alias("event_type"),
+      count: struct.number(),
+      at: struct.date()
+    })
+  ])
+  const samples: Array<[AnyStructLike, unknown]> = [
+    [pure, { kind: "count", event_type: "count", count: 1 }],
+    [withIsland, { at: "2020-01-01T00:00:00.000Z", count: 1, event_type: "count", kind: "count" }]
+  ]
+
+  for (const [schema, input] of samples) {
+    expect(compileJsonDecoder(schema)).toEqual(expect.any(Function))
+    const fromTree = thrown(() => decodeJsonTree(schema, input))
+    const fromJson = thrown(() => decodeJson(schema, input))
+    expect(fromTree).toBeInstanceOf(StructError)
+    expect(fromJson).toBeInstanceOf(StructError)
+    expect((fromTree as StructError).issues).toEqual((fromJson as StructError).issues)
+    expect((fromTree as StructError).issues[0]).toMatchObject({
+      code: "invalid_union",
+      path: ["type"]
+    })
+  }
+})
+
 test("discriminated union reads a getter discriminator once", () => {
   const schema = struct.discriminatedUnion("kind", [
     struct.object({ kind: struct.literal("a"), n: struct.number() }),

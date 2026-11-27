@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/v1/cold-chain/readings",
+  "body": {
+    "shipmentId": "shipment-demo",
+    "sensorId": "sensor-a",
+    "sequence": 1,
+    "temperatureC": 4.5
+  },
+  "status": 201,
+  "json": {
+    "shipmentId": "shipment-demo",
+    "minimumC": 2,
+    "maximumC": 8,
+    "status": "withinRange"
+  }
+}

@@ -123,9 +123,11 @@ test("rejects invalid client options before any request", () => {
 
 test("sends, reads text and JSON, and keeps allowed failures unread", async () => {
   const seen: string[] = []
+  const redirects: string[] = []
   const api = client(
     (request) => {
       seen.push(`${request.method} ${request.url}`)
+      redirects.push(request.redirect)
       if (request.headers.get("x-token") !== "secret") return jsonResponse(500, { nope: true })
       if (request.url.endsWith("/text")) return new Response("hello", { status: 200 })
       if (request.url.endsWith("/missing")) return new Response("hidden", { status: 404 })
@@ -173,6 +175,7 @@ test("sends, reads text and JSON, and keeps allowed failures unread", async () =
   await expect(
     api.json(background(), { operation: "read", method: "GET", path: "/text" })
   ).rejects.toMatchObject({ message: "protocol" })
+  expect(redirects).toEqual(["error", "error", "error", "error", "error", "error"])
 })
 
 test("hides secret transport failures and rejects malformed requests", async () => {
@@ -464,4 +467,100 @@ test("turns invalid UTF-8 and a failed error body into the documented outcomes",
   expect(await closable.next(background())).toBe("one")
   closable.close()
   await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+test("retains only the first errorBodyBytes of a longer failed body", async () => {
+  const api = client(() => new Response("abcdefgh", { status: 500 }), { errorBodyBytes: 3 })
+  await expect(
+    api.send(background(), { operation: "read", method: "GET", path: "/fail" })
+  ).rejects.toMatchObject({ message: "http", status: 500, body: "abc" })
+})
+
+/** A body that records cancellation. The payload stays available so a read would return it. */
+function trackedBody(status: number): { response: Response; cancels: () => number } {
+  let cancels = 0
+  const response = new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("hidden"))
+        controller.close()
+      },
+      cancel() {
+        cancels += 1
+      }
+    }),
+    { status }
+  )
+  return { response, cancels: () => cancels }
+}
+
+test("cancels an allowed non-2xx body once and leaves it unread", async () => {
+  const textBody = trackedBody(404)
+  const text = await client(() => textBody.response).text(background(), {
+    operation: "read",
+    method: "GET",
+    path: "/missing",
+    allow: [404]
+  })
+  expect(text).toMatchObject({ status: 404, text: "" })
+  expect(textBody.cancels()).toBe(1)
+  expect(textBody.response.bodyUsed).toBe(true)
+
+  const jsonBody = trackedBody(404)
+  const json = await client(() => jsonBody.response).json(background(), {
+    operation: "read",
+    method: "GET",
+    path: "/missing",
+    allow: [404]
+  })
+  expect(json).toMatchObject({ status: 404, value: null })
+  expect(jsonBody.cancels()).toBe(1)
+  expect(jsonBody.response.bodyUsed).toBe(true)
+
+  const frameBody = trackedBody(409)
+  await expect(
+    client(() => frameBody.response).frames(background(), {
+      operation: "read",
+      method: "GET",
+      path: "/frames",
+      allow: [409]
+    })
+  ).rejects.toMatchObject({ status: 409, body: null })
+  expect(frameBody.cancels()).toBe(1)
+  expect(frameBody.response.bodyUsed).toBe(true)
+})
+
+test("accepts a newline frame whose bytes exactly equal maxFrameBytes", async () => {
+  const api = client(() => new Response(new TextEncoder().encode("ab\n"), { status: 200 }))
+  const frames = await api.frames(
+    background(),
+    { operation: "read", method: "GET", path: "/frames" },
+    { maxFrameBytes: 2 }
+  )
+  expect(await frames.next(background())).toBe("ab")
+  expect(await frames.next(background())).toBeNull()
+})
+
+test("accepts a frame whose pending bytes exactly equal maxFrameBytes before the newline", async () => {
+  const api = client(
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder()
+            controller.enqueue(encoder.encode("ab"))
+            controller.enqueue(encoder.encode("\n"))
+            controller.close()
+          }
+        }),
+        { status: 200 }
+      )
+  )
+  const frames = await api.frames(
+    background(),
+    { operation: "read", method: "GET", path: "/frames" },
+    { maxFrameBytes: 2 }
+  )
+  expect(await frames.next(background())).toBe("ab")
+  expect(await frames.next(background())).toBeNull()
 })

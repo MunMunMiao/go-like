@@ -29,7 +29,18 @@ const factories: readonly RedisCacheClientFactory[] = [
 ]
 const nativeOptions: RedisCacheOptions = { client: factories[0] as RedisCacheClientFactory }
 // @ts-expect-error native clients configure connection timeout through node-redis options
-const invalidNativeTimeout: RedisCacheOptions = { client: factories[0], connectTimeoutMs: 1 }
+const invalidNativeTimeout: RedisCacheOptions = {
+  client: factories[0] as RedisCacheClientFactory,
+  connectTimeoutMs: 1
+}
+
+function rejectedRedisCacheEndpoints(): void {
+  // @ts-expect-error RedisCacheOptions requires exactly one of url or client
+  newRedisCache({})
+  // @ts-expect-error RedisCacheOptions rejects url and client together
+  newRedisCache({ url: "redis://127.0.0.1", client: factories[0] as RedisCacheClientFactory })
+}
+
 const operation: RedisCacheOperation = "get"
 declare const cache: Cache & Server
 declare const operationError: RedisCacheOperationError
@@ -64,6 +75,7 @@ const thenOnlyClose: RedisCacheClient["close"] = () => thenOnlyUnknown
 void options
 void nativeOptions
 void invalidNativeTimeout
+void rejectedRedisCacheEndpoints
 void factories
 void operation
 void operationError

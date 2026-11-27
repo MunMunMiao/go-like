@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/tracking-events",
+  "status": 202,
+  "body": {
+    "eventId": "event-1",
+    "shipmentId": "shipment-1",
+    "status": "created",
+    "occurredAt": 1784736000000
+  },
+  "json": {
+    "disposition": "applied",
+    "shipment": {
+      "shipmentId": "shipment-1",
+      "status": "created",
+      "lastEventId": "event-1"
+    }
+  }
+}

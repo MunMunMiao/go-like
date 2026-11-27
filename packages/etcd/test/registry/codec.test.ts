@@ -68,3 +68,43 @@ test("record decoder rejects malformed and oversized managed values", async () =
   const oversized = { ...instance, metadata: { value: "x".repeat(1_048_576) } }
   await expect(encodeRecord("/go-like/registry/v1/", oversized)).rejects.toThrow("payload exceeds")
 })
+
+test("record codec accepts a ServiceInstance payload of exactly 1048576 bytes", async () => {
+  const prefix = "/go-like/registry/v1/"
+  const probe = await encodeRecord(prefix, { ...instance, metadata: { pad: "" } })
+  const room = 1_048_576 - new TextEncoder().encode(probe.value).length
+  expect(room).toBeGreaterThan(0)
+  const record = await encodeRecord(prefix, { ...instance, metadata: { pad: "x".repeat(room) } })
+  expect(new TextEncoder().encode(record.value).length).toBe(1_048_576)
+  const decoded = await decodeRecord(prefix, record.key, record.value)
+  expect(decoded.identity).toBe(record.identity)
+  expect(decoded.instance.metadata).toEqual({ pad: "x".repeat(room) })
+})
+
+test("record decoder rejects a managed value whose content hash was replaced", async () => {
+  const record = await encodeRecord("/go-like/registry/v1/", instance)
+  const fields: unknown[] = JSON.parse(record.value)
+  fields[2] = "lc-forged"
+  await expect(
+    decodeRecord("/go-like/registry/v1/", record.key, JSON.stringify(fields))
+  ).rejects.toMatchObject({
+    code: "GO_LIKE_REGISTRY_PROTOCOL",
+    message: "etcd managed record key or canonical hash does not match"
+  })
+})
+
+test("record decoder rejects a managed value whose identity and key were forged together", async () => {
+  const record = await encodeRecord("/go-like/registry/v1/", instance)
+  const fields: unknown[] = JSON.parse(record.value)
+  fields[1] = "li-forged"
+  await expect(
+    decodeRecord(
+      "/go-like/registry/v1/",
+      `${recordPrefix("/go-like/registry/v1/")}li-forged`,
+      JSON.stringify(fields)
+    )
+  ).rejects.toMatchObject({
+    code: "GO_LIKE_REGISTRY_PROTOCOL",
+    message: "etcd managed record key or canonical hash does not match"
+  })
+})

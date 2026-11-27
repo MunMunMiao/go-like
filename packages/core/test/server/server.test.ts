@@ -1810,3 +1810,50 @@ test("cancels a positive Go-Like-Timeout-Ms when the Response body is canceled o
     await running
   }
 })
+
+test("rejects a second start while the listener keeps serving, including after stop", async () => {
+  const memory = newMemoryTransport()
+  const url = "memory://start-once"
+  const server = newServer(transport(memory), address(url))
+  server.registerHandler("orders", "get", () => new Response("once"))
+  const running = server.start(background())
+  let settled = false
+  /** Records whether the first start has settled. */
+  function markSettled(): void {
+    settled = true
+  }
+  void running.then(markSettled, markSettled)
+  let client: Client | undefined
+  try {
+    client = await memory.dial(background(), await server.endpoint(background()))
+    expect(await (await client.fetch(background(), rpcRequest("orders", "get"))).text()).toBe(
+      "once"
+    )
+
+    await expect(server.start(background())).rejects.toMatchObject({
+      name: "Error",
+      message: "server may only be started once"
+    })
+    expect(await (await client.fetch(background(), rpcRequest("orders", "get"))).text()).toBe(
+      "once"
+    )
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    await server.stop(background())
+    await running
+    expect(settled).toBe(true)
+
+    await expect(server.start(background())).rejects.toMatchObject({
+      name: "Error",
+      message: "server may only be started once"
+    })
+    await expect(client.fetch(background(), rpcRequest("orders", "get"))).rejects.toThrow(
+      "memory listener is closed"
+    )
+  } finally {
+    await client?.close(background())
+    await server.stop(background())
+    await running
+  }
+})

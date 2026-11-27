@@ -162,7 +162,7 @@ export function issue(
   }
   if (activeErrorMap) {
     const override = activeErrorMap(candidate)
-    if (override) {
+    if (typeof override === "string") {
       candidate.message = override
     }
   }

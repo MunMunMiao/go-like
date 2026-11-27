@@ -9,6 +9,7 @@ interface StructuralSignalOptions {
   readonly initiallyAborted: boolean
   readonly reason: unknown
   readonly abortDuringRegistration?: boolean
+  readonly abortDuringRegistrationWithoutDispatch?: boolean
 }
 
 function structuralRequest(options: StructuralSignalOptions): {
@@ -47,6 +48,8 @@ function structuralRequest(options: StructuralSignalOptions): {
         } else {
           registeredListener.handleEvent(new Event("abort"))
         }
+      } else if (options.abortDuringRegistrationWithoutDispatch === true) {
+        aborted = true
       }
     },
     removeEventListener(type: string, removedListener: EventListenerOrEventListenerObject) {
@@ -170,6 +173,30 @@ test("normalizes an object forged to resemble a built-in Error", async () => {
   const observedCause = cause(observedContext as unknown as Context)
   expect(observedCause).not.toBe(forgedError)
   expect(observedCause?.cause).toBe(forgedError)
+})
+
+test("cancels the Context when abort flips during registration without dispatching the listener", async () => {
+  const reason = new Error("registration race without dispatch")
+  const { request, counts } = structuralRequest({
+    initiallyAborted: false,
+    reason,
+    abortDuringRegistrationWithoutDispatch: true
+  })
+  let calls = 0
+  let observedErr: ReturnType<Context["err"]> | undefined
+  let observedCause: Error | null | undefined
+
+  await contextHandler((ctx) => {
+    calls += 1
+    observedErr = ctx.err()
+    observedCause = cause(ctx)
+    return new Response("ok")
+  })(request)
+
+  expect(calls).toBe(1)
+  expect(observedErr).toBe(canceled)
+  expect(observedCause).toBe(reason)
+  expect(counts).toEqual({ add: 1, reason: 1, remove: 1 })
 })
 
 test("closes an abort during registration without double-reading the reason", async () => {

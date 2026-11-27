@@ -1,0 +1,12 @@
+{
+  "method": "POST",
+  "path": "/v1/matches",
+  "body": {
+    "requestId": "demo-1",
+    "playerId": "player-1",
+    "region": "eu-west",
+    "skillRating": 1000
+  },
+  "status": 202,
+  "json": { "status": "waiting", "requestId": "demo-1" }
+}

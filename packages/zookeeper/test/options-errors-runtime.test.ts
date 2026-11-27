@@ -1,4 +1,4 @@
-import { background, deadlineExceeded, withCancelCause } from "@go-like/core/context"
+import { background, deadlineExceeded, withCancelCause, type Context } from "@go-like/core/context"
 import { expect, test } from "bun:test"
 
 import {
@@ -156,4 +156,89 @@ test("errors and runtime helpers preserve stable identities and Context causes",
   const terminal = completion()
   terminal.resolve()
   await terminal.promise
+})
+
+/** Counts abort subscriptions forwarded to one caller-owned signal. */
+function countingAbortSignal(signal: AbortSignal): {
+  readonly signal: AbortSignal
+  added: number
+  removed: number
+} {
+  const tracked = { signal: signal as AbortSignal, added: 0, removed: 0 }
+  tracked.signal = {
+    get aborted() {
+      return signal.aborted
+    },
+    get reason() {
+      return signal.reason
+    },
+    addEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions
+    ): void {
+      if (type === "abort") tracked.added += 1
+      if (options === undefined) signal.addEventListener(type, listener)
+      else signal.addEventListener(type, listener, options)
+    },
+    removeEventListener(
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | EventListenerOptions
+    ): void {
+      if (type === "abort") tracked.removed += 1
+      if (options === undefined) signal.removeEventListener(type, listener)
+      else signal.removeEventListener(type, listener, options)
+    }
+  } as AbortSignal
+  return tracked
+}
+
+/** Exposes one signal through the Context methods operationLease reads. */
+function contextForSignal(signal: AbortSignal): Context {
+  return {
+    deadline(): readonly [Date, boolean] {
+      return [new Date(0), false]
+    },
+    done() {
+      return signal
+    },
+    err() {
+      return null
+    },
+    value() {
+      return null
+    }
+  }
+}
+
+test("operationLease release removes linked abort listeners and the operation timer", async () => {
+  const caller = new AbortController()
+  const owner = new AbortController()
+  const trackedCaller = countingAbortSignal(caller.signal)
+  const trackedOwner = countingAbortSignal(owner.signal)
+  const timeoutMs = 20
+  const lease = operationLease(
+    contextForSignal(trackedCaller.signal),
+    trackedOwner.signal,
+    timeoutMs
+  )
+
+  expect(trackedCaller.added).toBe(1)
+  expect(trackedOwner.added).toBe(1)
+  lease.release()
+  expect(trackedCaller.removed).toBe(1)
+  expect(trackedOwner.removed).toBe(1)
+
+  const late = new Error("late cancellation")
+  caller.abort(late)
+  owner.abort(late)
+  expect(lease.signal.aborted).toBe(false)
+
+  const deadline = performance.now() + timeoutMs * 10
+  while (performance.now() < deadline) {
+    if (lease.signal.aborted) break
+    await Bun.sleep(10)
+  }
+  expect(lease.signal.aborted).toBe(false)
 })

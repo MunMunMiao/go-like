@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 
 import { background, withCancelCause } from "../../src/context"
 import { newSourceWatcher } from "../../src/config/source-watcher"
+import { deferred, type Deferred } from "../support/helpers"
 
 test("resolves a dirty watcher immediately and rejects a second waiter", async () => {
   const watcher = newSourceWatcher(background(), { dirty: true })
@@ -124,4 +125,60 @@ test("stop rejects a pending next and invalid options throw", async () => {
   })
   await expect(unretried.watcher.next(background())).rejects.toThrow("once")
   await unretried.watcher.stop(background())
+})
+
+test("treats the first successful poll after a failure as a change and ignores later unchanged polls", async () => {
+  let polls = 0
+  let stopping = false
+  const arrived: Array<Deferred<void> | undefined> = []
+  const open: Array<(() => void) | undefined> = []
+  const arrival = (step: number): Deferred<void> => {
+    const existing = arrived[step]
+    if (existing !== undefined) return existing
+    const created = deferred<void>()
+    arrived[step] = created
+    return created
+  }
+  const watcher = newSourceWatcher(background(), {
+    intervalMs: 0,
+    poll: async () => {
+      polls += 1
+      if (polls === 1) throw new Error("retry")
+      if (stopping) return false
+      arrival(polls).resolve()
+      await new Promise<void>((resolve) => {
+        open[polls] = resolve
+      })
+      return false
+    },
+    backoff: () => 0,
+    retryable: (error) => error instanceof Error && error.message === "retry"
+  })
+  try {
+    const pending = watcher.watcher.next(background())
+    await arrival(2).promise
+    const recovered = Promise.race([
+      pending.then(() => "resolved" as const),
+      arrival(3).promise.then(() => "still-pending" as const)
+    ])
+    const releaseRecovery = open[2]
+    if (releaseRecovery === undefined) throw new Error("poll 2 is not waiting")
+    releaseRecovery()
+    expect(await recovered).toBe("resolved")
+
+    const again = watcher.watcher.next(background())
+    const later = Promise.race([
+      again.then(() => "resolved" as const),
+      arrival(4).promise.then(() => "still-pending" as const)
+    ])
+    const releaseNext = open[3]
+    if (releaseNext === undefined) throw new Error("poll 3 is not waiting")
+    releaseNext()
+    expect(await later).toBe("still-pending")
+    expect(polls).toBe(4)
+  } finally {
+    stopping = true
+    for (const release of open) release?.()
+    await watcher.watcher.stop(background())
+  }
 })

@@ -23,15 +23,19 @@ import {
   newApp,
   registrar,
   registrarTimeout,
+  resources,
   server,
   startTimeout,
   stopTimeout,
+  telemetry,
   version,
   newContext,
   type AppInfo
 } from "../../src/index"
 import type { Endpointer, Server } from "../../src/lifecycle/index"
 import { runtimeInstaller } from "../../src/app/runtime"
+import { newTelemetryRecorder } from "../../src/testing/index"
+import { AttributeKey, LogEvent, LogField } from "../../src/telemetry/semconv"
 import { deferred, turn } from "../support/helpers"
 
 async function settleWithin<T>(
@@ -875,6 +879,36 @@ test("treats app-owned startup cancellation as a clean shutdown", async () => {
   expect(stops).toBe(1)
 })
 
+test("treats Server.start canceled by the app as a clean shutdown", async () => {
+  const started = deferred<void>()
+  let stops = 0
+  const subject: Server = {
+    async start(ctx) {
+      started.resolve()
+      const signal = ctx.done()
+      if (signal === null) throw new Error("server Context must be cancelable")
+      if (!signal.aborted) {
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+      }
+      throw canceled
+    },
+    async stop() {
+      stops += 1
+    }
+  }
+  const app = newApp(server(subject))
+
+  const running = app.run()
+  await started.promise
+  const stopping = app.stop()
+
+  await expect(stopping).resolves.toBeUndefined()
+  await expect(running).resolves.toBeUndefined()
+  expect(stops).toBe(1)
+})
+
 test("stop waits for in-flight registration and deregisters before resolving", async () => {
   const entered = deferred<void>()
   const release = deferred<void>()
@@ -1381,6 +1415,59 @@ test("compensates one late successful register with the same ServiceInstance", a
   }
 })
 
+test("deregisters the same ServiceInstance when register succeeds after stop abandons startup", async () => {
+  const registered = Promise.withResolvers<ServiceInstance>()
+  const releaseRegister = Promise.withResolvers<void>()
+  const compensated = Promise.withResolvers<void>()
+  let deregistrations = 0
+  let deregistered: ServiceInstance | null = null
+  const registry: Registrar = {
+    async register(_ctx, instance) {
+      registered.resolve(instance)
+      await releaseRegister.promise
+    },
+    async deregister(_ctx, instance) {
+      deregistered = instance
+      deregistrations += 1
+      compensated.resolve()
+    }
+  }
+  const app = newApp(
+    name("orders"),
+    endpoint("http://127.0.0.1:43210"),
+    registrar(registry),
+    registrarTimeout(10_000),
+    stopTimeout(20)
+  )
+  const running = app.run()
+  void running.catch(() => {})
+
+  try {
+    const instance = await registered.promise
+    const stopping = app.stop()
+    expect(await settleWithin(stopping)).toEqual({
+      status: "rejected",
+      reason: deadlineExceeded
+    })
+
+    releaseRegister.resolve()
+    expect(await settleWithin(compensated.promise)).toEqual({
+      status: "fulfilled",
+      value: undefined
+    })
+    expect(deregistrations).toBe(1)
+    expect(Object.is(deregistered, instance)).toBe(true)
+    expect(await settleWithin(running)).toEqual({
+      status: "rejected",
+      reason: deadlineExceeded
+    })
+  } finally {
+    releaseRegister.resolve()
+    await app.stop().catch(() => {})
+    await running.catch(() => {})
+  }
+})
+
 test("observes a late register rejection without changing the settled App result", async () => {
   const registerEntered = Promise.withResolvers<void>()
   const registerBlocked = Promise.withResolvers<void>()
@@ -1760,6 +1847,36 @@ test("later server option replaces the earlier server list like Kratos", async (
   expect(replacedStarts).toBe(0)
 })
 
+test("later resources option replaces the earlier resource list and starts only the retained resource", async () => {
+  const started: string[] = []
+  const stopped: string[] = []
+  const retainedReady = deferred<void>()
+  const replaced: Server = {
+    async start() {
+      started.push("replaced")
+    },
+    async stop() {
+      stopped.push("replaced")
+    }
+  }
+  const retained: Server = {
+    async start() {
+      started.push("retained")
+      retainedReady.resolve()
+    },
+    async stop() {
+      stopped.push("retained")
+    }
+  }
+  const app = newApp(resources(replaced), resources(retained))
+  const running = app.run()
+  await retainedReady.promise
+  await app.stop()
+  await running
+  expect(started).toEqual(["retained"])
+  expect(stopped).toEqual(["retained"])
+})
+
 test("AppInfo is a structural accessor contract", () => {
   const info: AppInfo = {
     id: () => "id",
@@ -1848,4 +1965,119 @@ test("reports runtime listener cleanup failures after App stop", async () => {
   await turn()
   await app.stop()
   await expect(running).rejects.toBe(cleanupFailure)
+})
+
+test("keeps context_canceled when the parent Context ends before App.stop", async () => {
+  const recorder = newTelemetryRecorder()
+  const [parent, cancel] = withCancel(background())
+  const ready = deferred<void>()
+  const app = newApp(
+    telemetry(recorder.telemetry),
+    context(parent),
+    afterStart(() => {
+      ready.resolve()
+    }),
+    server({
+      async start() {},
+      async stop() {}
+    })
+  )
+  const running = app.run()
+  await ready.promise
+  await turn()
+
+  cancel()
+  await turn()
+  await app.stop()
+  await running
+
+  const stoppingReasons = recorder
+    .logs()
+    .filter((item) => item.record.event === LogEvent.appStopping)
+    .map((item) => item.record.attrs[AttributeKey.appStopReason])
+  expect(stoppingReasons).toEqual(["context_canceled"])
+  const stopReasons = recorder
+    .spans()
+    .filter((span) => span.name === "app stop")
+    .map((span) => span.attributes[AttributeKey.appStopReason])
+  expect(stopReasons).toEqual(["context_canceled"])
+})
+
+test("keeps server_failed when an admitted server fails after the app is ready", async () => {
+  const recorder = newTelemetryRecorder()
+  const failure = new Error("worker crashed after ready")
+  const ready = deferred<void>()
+  const crash = deferred<void>()
+  const app = newApp(
+    telemetry(recorder.telemetry),
+    afterStart(() => {
+      ready.resolve()
+    }),
+    server({
+      async start() {
+        await crash.promise
+        throw failure
+      },
+      async stop() {}
+    })
+  )
+  const running = app.run()
+  await ready.promise
+  await turn()
+
+  crash.resolve()
+  await expect(running).rejects.toBe(failure)
+
+  const stoppingReasons = recorder
+    .logs()
+    .filter((item) => item.record.event === LogEvent.appStopping)
+    .map((item) => item.record.attrs[AttributeKey.appStopReason])
+  expect(stoppingReasons).toEqual(["server_failed"])
+  const stopReasons = recorder
+    .spans()
+    .filter((span) => span.name === "app stop")
+    .map((span) => span.attributes[AttributeKey.appStopReason])
+  expect(stopReasons).toEqual(["server_failed"])
+})
+
+test("records only the first server failure and keeps start_failed as the stop reason", async () => {
+  const recorder = newTelemetryRecorder()
+  const firstFailure = new Error("first server failed")
+  const secondFailure = new Error("second server failed")
+  const app = newApp(
+    telemetry(recorder.telemetry),
+    server(
+      {
+        async start() {
+          throw firstFailure
+        },
+        async stop() {}
+      },
+      {
+        async start() {
+          throw secondFailure
+        },
+        async stop() {}
+      }
+    )
+  )
+
+  const error = await app.run().catch((reason: unknown) => reason)
+  expect(error).toBeInstanceOf(AggregateError)
+  const errors = (error as AggregateError).errors
+  expect(errors[0]).toBe(firstFailure)
+  expect(errors).toContain(secondFailure)
+  const failed = recorder.logs().filter((item) => item.record.event === LogEvent.serverFailed)
+  expect(failed.map((item) => item.record.attrs[AttributeKey.serverIndex])).toEqual([0])
+  expect(failed.map((item) => item.record.attrs[LogField.exception])).toEqual([firstFailure])
+  const stoppingReasons = recorder
+    .logs()
+    .filter((item) => item.record.event === LogEvent.appStopping)
+    .map((item) => item.record.attrs[AttributeKey.appStopReason])
+  expect(stoppingReasons).toEqual(["start_failed"])
+  const stopReasons = recorder
+    .spans()
+    .filter((span) => span.name === "app stop")
+    .map((span) => span.attributes[AttributeKey.appStopReason])
+  expect(stopReasons).toEqual(["start_failed"])
 })

@@ -31,6 +31,19 @@ test("queues the initial snapshot, drops duplicates, and overflows", async () =>
   await watcher.watcher.stop(background())
 })
 
+test("drops equal consecutive snapshots and returns the next distinct snapshot", async () => {
+  const watcher = newSnapshotWatcher(background(), { initial: [instance], bufferSize: 1 })
+  try {
+    expect(await watcher.watcher.next(background())).toEqual([instance])
+    watcher.publish([instance])
+    watcher.publish([instance])
+    watcher.publish([replacement])
+    expect(await watcher.watcher.next(background())).toEqual([replacement])
+  } finally {
+    await watcher.watcher.stop(background())
+  }
+})
+
 test("publishes to a waiter, polls, and releases once", async () => {
   let polls = 0
   let released = 0

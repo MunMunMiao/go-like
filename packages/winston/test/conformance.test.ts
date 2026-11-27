@@ -159,3 +159,63 @@ test("admission binds service resource attributes onto later records", async () 
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("records bound attributes and service resource attributes when withAttrs precedes admission", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "go-like-winston-child-resource-"))
+  const path = join(directory, "resource.log")
+  let release = (): void => {
+    throw new Error("admission did not start")
+  }
+  const admitted = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  try {
+    const logger = winston.createLogger({
+      format: winston.format.json(),
+      transports: [new winston.transports.File({ filename: path })]
+    })
+    const handler = newWinstonHandler(logger)
+    const withAttrs = handler.withAttrs
+    if (typeof withAttrs !== "function") throw new Error("withAttrs is required")
+    const child = withAttrs({ request_id: "one" })
+    child.handle(background(), record("info", "early"))
+    const app = newApp(
+      name("orders"),
+      version("1.2.3"),
+      id("box-1"),
+      telemetry(newTelemetry({ logHandlers: [handler] })),
+      afterStart(async function writeReady(): Promise<void> {
+        child.handle(background(), record("info", "ready"))
+        release()
+      })
+    )
+    const running = app.run()
+    await admitted
+    await app.stop()
+    await running
+    const lines = (await readFile(path, "utf8"))
+      .trim()
+      .split("\n")
+      .map((item) => JSON.parse(item) as Record<string, unknown>)
+    const early = lines.find((item) => item.message === "early")
+    const ready = lines.find((item) => item.message === "ready")
+    if (early === undefined) throw new Error("early record missing")
+    if (ready === undefined) throw new Error("ready record missing")
+    expect(early.request_id).toBe("one")
+    expect(early["service.name"]).toBeUndefined()
+    expect(ready.request_id).toBe("one")
+    expect(ready.message).toBe("ready")
+    expect(ready["service.name"]).toBe("orders")
+    expect(ready["service.version"]).toBe("1.2.3")
+    expect(ready["service.instance.id"]).toBe("box-1")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("disables debug and enables error when the native logger level is info", () => {
+  const logger = winston.createLogger({ level: "info" })
+  const handler = newWinstonHandler(logger)
+  expect(handler.enabled(background(), "debug")).toBe(false)
+  expect(handler.enabled(background(), "error")).toBe(true)
+})

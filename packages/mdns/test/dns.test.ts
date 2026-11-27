@@ -326,3 +326,71 @@ test("rejects malformed TXT payloads before emitting a DNS record", () => {
     ).toThrow(TypeError)
   }
 })
+
+function singleAnswer(type: number, classValue: number, rdata: readonly number[]): Uint8Array {
+  return Uint8Array.from([
+    0x00,
+    0x00,
+    0x80,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x78,
+    0x00,
+    (type >> 8) & 0xff,
+    type & 0xff,
+    (classValue >> 8) & 0xff,
+    classValue & 0xff,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    (rdata.length >> 8) & 0xff,
+    rdata.length & 0xff,
+    ...rdata
+  ])
+}
+
+function expectDecodeTypeError(packet: Uint8Array, message: string): void {
+  expect(() => decodeDNSPacket(packet, 512)).toThrow(TypeError)
+  expect(() => decodeDNSPacket(packet, 512)).toThrow(message)
+}
+
+test("rejects a resource record whose class is not IN", () => {
+  expectDecodeTypeError(singleAnswer(1, 3, [127, 0, 0, 1]), "DNS record class is unsupported")
+})
+
+test("rejects a DNS packet that contains trailing bytes", () => {
+  const packet = new Uint8Array(13)
+  packet[2] = 0x80
+  packet[12] = 1
+  expectDecodeTypeError(packet, "DNS packet has trailing bytes")
+})
+
+test("rejects PTR rdata that continues past its domain name", () => {
+  expectDecodeTypeError(singleAnswer(12, 1, [1, 0x61, 0, 0, 0]), "DNS PTR rdata length is invalid")
+})
+
+test("rejects SRV rdata shorter than the priority, weight, port, and target", () => {
+  for (const length of [4, 5, 6]) {
+    expectDecodeTypeError(
+      singleAnswer(
+        33,
+        1,
+        Array.from({ length }, () => 0)
+      ),
+      "DNS SRV rdata is truncated"
+    )
+  }
+})
+
+test("rejects a TXT item whose length extends past the rdata", () => {
+  expectDecodeTypeError(singleAnswer(16, 1, [5, 0x61, 0x62]), "DNS TXT item is truncated")
+})

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { background, canceled, cause } from "../../src/context"
-import { newTelemetry, withTelemetry } from "../../src/telemetry"
+import { LogEvent, newTelemetry, withTelemetry } from "../../src/telemetry"
 import { newTelemetryRecorder } from "../../src/testing"
 import { requestContext } from "../../src/web"
 import { serveWebRequest } from "../../src/web/serve"
@@ -21,6 +21,21 @@ function recording(ignore = true) {
     }
   })
   return { recorder, ctx: withTelemetry(background(), telemetry) }
+}
+
+/** Asserts a recorded handler failure was classified before the request Context ended. */
+function expectClassifiedFailure(recorder: ReturnType<typeof recording>["recorder"]): void {
+  const span = recorder.spans()[0]
+  expect(span?.ended).toBe(true)
+  expect(span?.status).toBe("error")
+  expect(span?.attributes["go_like.outcome"]).toBe("failure")
+  expect(span?.attributes["error.type"]).toBe("Error")
+  expect(span?.attributes["go_like.duration_ms"]).toBeGreaterThanOrEqual(0)
+  expect(recorder.logs()).toHaveLength(1)
+  const logged = recorder.logs()[0]?.record
+  expect(logged?.event).toBe(LogEvent.httpServerCompleted)
+  expect(logged?.attrs["go_like.outcome"]).toBe("failure")
+  expect(logged?.attrs["error.type"]).toBe("Error")
 }
 
 /** A body whose first pull requires the host Context to still be active. */
@@ -321,6 +336,32 @@ test("recorded handler failures cancel the request context after the unit is cla
   const { ctx: ignored } = recording()
   expect(serveWebRequest(ignored, () => "no" as never, invalid) as unknown).toBe("no")
   expect(requestContext(invalid)?.err()).toBe(canceled)
+})
+
+test("a recorded synchronous handler throw classifies the span as a failure and writes one completion log", () => {
+  const { recorder, ctx } = recording(false)
+  const request = new Request("http://localhost/keep")
+  expect(() =>
+    serveWebRequest(
+      ctx,
+      () => {
+        throw new Error("sync")
+      },
+      request
+    )
+  ).toThrow("sync")
+  expect(requestContext(request)?.err()).toBe(canceled)
+  expectClassifiedFailure(recorder)
+})
+
+test("a recorded rejected handler classifies the span as a failure and writes one completion log", async () => {
+  const { recorder, ctx } = recording(false)
+  const request = new Request("http://localhost/keep")
+  await expect(
+    serveWebRequest(ctx, () => Promise.reject(new Error("later")), request)
+  ).rejects.toThrow("later")
+  expect(requestContext(request)?.err()).toBe(canceled)
+  expectClassifiedFailure(recorder)
 })
 
 test("keeps an unparsable URL on http and cancels an already aborted request", async () => {

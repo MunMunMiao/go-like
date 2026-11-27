@@ -432,15 +432,30 @@ test("a fulfilled resource start on an already canceled parent is still owned", 
 })
 
 test("a bounded stop joins a resource start that outlives admission", async () => {
+  const [parent, cancel] = withCancel(background())
+  const entered = Promise.withResolvers<void>()
+  let stopped = 0
   const app = newApp(
+    context(parent),
     resources({
-      start: () => new Promise(() => {}),
-      async stop() {}
+      start() {
+        entered.resolve()
+        return new Promise(() => {})
+      },
+      async stop() {
+        stopped += 1
+      }
     }),
-    startTimeout(20),
-    stopTimeout(20)
+    stopTimeout(200)
   )
-  await expect(app.run()).rejects.toBeTruthy()
+  const running = app.run()
+  await entered.promise
+  cancel()
+  const stopping = app.stop()
+  void running.catch(() => {})
+  await expect(stopping).rejects.toBe(deadlineExceeded)
+  await expect(running).rejects.toBe(deadlineExceeded)
+  expect(stopped).toBe(1)
 })
 
 test("a rejecting resource terminal fails the app", async () => {
@@ -474,4 +489,40 @@ test("readyProbe rejects an invalid registry and a failed registration", () => {
       } as never)
     )
   ).toThrow("probe failed")
+})
+
+test("a rejected resource start is not stopped and admitted resources stop in reverse order", async () => {
+  const stopped: string[] = []
+  let rejectedStops = 0
+  const failure = new Error("queue connect failed")
+  await expect(
+    newApp(
+      resources(
+        {
+          async start() {},
+          async stop() {
+            stopped.push("first")
+          }
+        },
+        {
+          async start() {},
+          async stop() {
+            stopped.push("second")
+          }
+        },
+        {
+          start() {
+            return Promise.resolve().then(() => {
+              throw failure
+            })
+          },
+          async stop() {
+            rejectedStops += 1
+          }
+        }
+      )
+    ).run()
+  ).rejects.toBe(failure)
+  expect(rejectedStops).toBe(0)
+  expect(stopped).toEqual(["second", "first"])
 })

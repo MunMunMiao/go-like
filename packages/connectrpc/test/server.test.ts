@@ -2,7 +2,8 @@ import { EventEmitter } from "node:events"
 import type { AddressInfo } from "node:net"
 
 import { expect, test } from "bun:test"
-import { createConnectRouter, type Interceptor } from "@connectrpc/connect"
+import { createConnectRouter, type ConnectRouter, type Interceptor } from "@connectrpc/connect"
+import type { Compression } from "@connectrpc/connect/protocol"
 import { connectNodeAdapter, type ConnectNodeAdapterOptions } from "@connectrpc/connect-node"
 import {
   background,
@@ -988,7 +989,7 @@ test("deferred route replay snapshots service option properties at registration"
     },
     serviceOptions
   )
-  serviceOptions.interceptors = [later]
+  serviceOptions.interceptors.push(later)
   const endpoint = await server.endpoint(background())
   const client = newClient(withEndpoint(endpoint))
   const orders = newOrderServiceClient(client)
@@ -1002,6 +1003,54 @@ test("deferred route replay snapshots service option properties at registration"
     await client.close(background())
     await server.stop(background())
   }
+})
+
+test("deferred route replay keeps nested service option contents from registration", async () => {
+  const native = new FakeNativeServer()
+  const replayed: Array<Parameters<ConnectRouter["service"]>[2]> = []
+  const factories: ServerFactories = {
+    createAdapter(adapterCall) {
+      const router = createConnectRouter({ grpc: true, grpcWeb: false, connect: false })
+      const register = router.service.bind(router)
+      router.service = (descriptor, implementation, options) => {
+        replayed.push(options)
+        return register(descriptor, implementation, options)
+      }
+      adapterCall.routes(router)
+      return (() => {}) as ReturnType<typeof connectNodeAdapter>
+    },
+    createServer() {
+      return native
+    }
+  }
+  const compression = (name: string): Compression => ({
+    name,
+    compress(bytes) {
+      return Promise.resolve(new Uint8Array(bytes))
+    },
+    decompress(bytes) {
+      return Promise.resolve(new Uint8Array(bytes))
+    }
+  })
+  const acceptCompression = [compression("registered")]
+  const jsonOptions = { ignoreUnknownFields: true }
+  const binaryOptions = { readUnknownFields: false }
+  const server = newServerForTest(factories)
+  server.service(OrderService, {}, { acceptCompression, jsonOptions, binaryOptions })
+  acceptCompression.push(compression("later"))
+  jsonOptions.ignoreUnknownFields = false
+  binaryOptions.readUnknownFields = true
+
+  const endpoint = server.endpoint(background())
+  expect(replayed).toHaveLength(1)
+  expect(replayed[0]?.acceptCompression?.map((item) => item.name)).toEqual(["registered"])
+  expect(replayed[0]?.jsonOptions).toEqual({ ignoreUnknownFields: true })
+  expect(replayed[0]?.binaryOptions).toEqual({ readUnknownFields: false })
+  native.emitListening(ipv4("127.0.0.1", 43121))
+  await endpoint
+  const stopped = server.stop(background())
+  native.finishClose()
+  await stopped
 })
 
 test("frozen public options stay unchanged while the official adapter mutates a fresh object", async () => {

@@ -20,3 +20,29 @@ const stopped: Promise<void> = lifecycle.stop(background())
 const handler: Handler = createPrometheusHandler(registry, options)
 
 void [asMeter, started, stopped, handler]
+
+type Equal<Actual, Expected> =
+  (<Value>() => Value extends Actual ? 1 : 2) extends <Value>() => Value extends Expected ? 1 : 2
+    ? true
+    : false
+type Expect<Value extends true> = Value
+type IsAny<Value> = 0 extends 1 & Value ? true : false
+type Matches<Actual, Expected> = IsAny<Actual> extends true ? false : Equal<Actual, Expected>
+
+type PrometheusMeterReturn = ReturnType<typeof newPrometheusMeterProvider>
+type NewPrometheusMeterProviderReturn = Expect<Equal<IsAny<PrometheusMeterReturn>, false>>
+type NewPrometheusMeterProviderLifecycle = Expect<
+  Matches<PrometheusMeterReturn["lifecycle"], PrometheusMeterProvider["lifecycle"]>
+>
+type NewPrometheusMeterProviderInstrument = Expect<
+  Matches<PrometheusMeterReturn["instrument"], PrometheusMeterProvider["instrument"]>
+>
+type CreatePrometheusHandlerReturn = Expect<
+  Matches<ReturnType<typeof createPrometheusHandler>, Handler>
+>
+export type PublicTypeAssertions = [
+  NewPrometheusMeterProviderReturn,
+  NewPrometheusMeterProviderLifecycle,
+  NewPrometheusMeterProviderInstrument,
+  CreatePrometheusHandlerReturn
+]

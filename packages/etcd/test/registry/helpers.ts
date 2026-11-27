@@ -47,6 +47,10 @@ export interface FakeEtcd {
   keys(): readonly string[]
   /** Returns one exact stored record or null. */
   entry(key: string): Readonly<Entry> | null
+  /** Returns live lease IDs in grant order. */
+  leaseIds(): readonly string[]
+  /** Returns lease IDs revoked through the gateway, in call order. */
+  revokedLeases(): readonly string[]
 }
 
 /** Reads one own JSON carrier property. */
@@ -77,6 +81,7 @@ async function requestBody(request: Request): Promise<object> {
 export function fakeEtcd(): FakeEtcd {
   const entries = new Map<string, Entry>()
   const leases = new Map<string, Set<string>>()
+  const revoked: string[] = []
   const watches = new Set<WatchState>()
   const requests: Request[] = []
   const encoder = new TextEncoder()
@@ -193,7 +198,7 @@ export function fakeEtcd(): FakeEtcd {
     }
   }
 
-  /** Evaluates one etcd transaction compare. */
+  /** Evaluates one etcd transaction compare, inverting NOT_EQUAL. */
   function compared(value: unknown): boolean {
     const compare = object(value, "fake etcd compare is invalid")
     const encodedKey = property(compare, "key")
@@ -201,14 +206,19 @@ export function fakeEtcd(): FakeEtcd {
     const key = decodeBytes(encodedKey)
     const entry = entries.get(key)
     const target = property(compare, "target")
+    let equal: boolean
     if (target === "CREATE") {
-      return String(entry?.createRevision ?? 0n) === property(compare, "create_revision")
-    }
-    if (target === "VALUE") {
+      equal = String(entry?.createRevision ?? 0n) === property(compare, "create_revision")
+    } else if (target === "VALUE") {
       const valueText = property(compare, "value")
-      return typeof valueText === "string" && entry?.value === decodeBytes(valueText)
+      equal = typeof valueText === "string" && entry?.value === decodeBytes(valueText)
+    } else {
+      throw new Error("fake etcd compare target is unsupported")
     }
-    throw new Error("fake etcd compare target is unsupported")
+    const result = property(compare, "result")
+    if (result === "EQUAL") return equal
+    if (result === "NOT_EQUAL") return !equal
+    throw new Error("fake etcd compare result is unsupported")
   }
 
   /** Executes one transaction operation at the selected revision. */
@@ -333,6 +343,7 @@ export function fakeEtcd(): FakeEtcd {
         const body = await requestBody(request)
         const id = property(body, "ID")
         if (typeof id !== "string") return new Response(null, { status: 400 })
+        revoked.push(id)
         revoke(id)
         return Response.json({ header: header() })
       }
@@ -435,6 +446,12 @@ export function fakeEtcd(): FakeEtcd {
     entry(key: string): Readonly<Entry> | null {
       const found = entries.get(key)
       return found === undefined ? null : Object.freeze(found)
+    },
+    leaseIds(): readonly string[] {
+      return Object.freeze(Array.from(leases.keys()))
+    },
+    revokedLeases(): readonly string[] {
+      return Object.freeze(revoked.slice())
     }
   }
   return Object.freeze(backend)

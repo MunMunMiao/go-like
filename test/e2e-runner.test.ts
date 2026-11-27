@@ -45,6 +45,27 @@ test("Docker ownership uses one exact label instead of go-like name prefixes", (
   expect(JSON.stringify(commands)).not.toContain("go-like-")
 })
 
+test("newDockerOwner returns a different valid owner for each invocation of the same suite", () => {
+  const suite = "registry-consul-docker"
+  const first = newDockerOwner(suite)
+  const second = newDockerOwner(suite)
+  const ownerPattern = /^[a-z0-9][a-z0-9_.-]{0,127}$/
+  const invocationSuffix = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const prefix = `${suite}-`
+
+  expect(first).not.toBe(second)
+  expect(first).toMatch(ownerPattern)
+  expect(second).toMatch(ownerPattern)
+  expect(first).toStartWith(prefix)
+  expect(second).toStartWith(prefix)
+  expect(first).not.toBe(prefix)
+  expect(second).not.toBe(prefix)
+  expect(first).not.toBe(`${prefix}fixed`)
+  expect(second).not.toBe(`${prefix}fixed`)
+  expect(first.slice(prefix.length)).toMatch(invocationSuffix)
+  expect(second.slice(prefix.length)).toMatch(invocationSuffix)
+})
+
 test("Docker ownership fails closed for missing or unsafe owner values", () => {
   expect(() => dockerInventoryCommands("")).toThrow("invalid GO_LIKE_E2E_OWNER")
   expect(() => dockerInventoryCommands("foreign owner")).toThrow("invalid GO_LIKE_E2E_OWNER")

@@ -184,7 +184,7 @@ test("constructor rejects a bad provider, budget, or missing context manager", (
   const [ctx, cancel] = withCancel(background())
   cancel()
   const plug = tracer(() => Promise.resolve())
-  return expect(plug.lifecycle.start(ctx)).rejects.toBeTruthy()
+  return expect(plug.lifecycle.start(ctx)).rejects.toBe(ctx.err())
 })
 
 test("metrics keep declared attributes and logs map values onto the native record", async () => {

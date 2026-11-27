@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "path": "/v1/room-holds",
+  "body": {
+    "holdId": "hold-demo",
+    "roomType": "standard",
+    "checkInNight": 1,
+    "checkOutNight": 3,
+    "rooms": 1
+  },
+  "status": 201,
+  "json": {
+    "holdId": "hold-demo",
+    "roomType": "standard",
+    "checkInNight": 1,
+    "checkOutNight": 3,
+    "rooms": 1,
+    "status": "held"
+  }
+}

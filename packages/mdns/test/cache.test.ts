@@ -82,6 +82,22 @@ describe("mDNS ServiceInstance TTL cache", () => {
     cache.close()
     expect(cache.instances("cache-service")).toEqual([])
   })
+
+  test("expires a publisher record when monotonic time equals its deadline", () => {
+    const cache = newMDNSCache()
+    const current = instance("http://127.0.0.1:8080")
+    expect(cache.observe("publisher", current, 2, 0)).toEqual(["cache-service"])
+    expect(cache.expire(2_000)).toEqual(["cache-service"])
+    expect(cache.instances("cache-service")).toEqual([])
+  })
+
+  test("rejects a TTL above 4294967 seconds with a RangeError and stores nothing", () => {
+    const cache = newMDNSCache()
+    expect(() =>
+      cache.observe("publisher", instance("http://127.0.0.1:8080"), 4_294_968, 0)
+    ).toThrow(new RangeError("mDNS cache TTL is out of range"))
+    expect(cache.instances("cache-service")).toEqual([])
+  })
 })
 
 test("a conflicting publisher update restores its previous content and expiry", () => {

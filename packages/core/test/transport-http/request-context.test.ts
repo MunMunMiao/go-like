@@ -153,3 +153,55 @@ test("cancels the host request Context when a null Response body is delivered", 
     cancelOwner()
   }
 })
+
+test("cancels the host request Context when a handler returns a non-Response", async () => {
+  const [owner, cancelOwner] = withCancel(background())
+  const before = abortListeners(owner)
+  const seen: { ctx: Context | null } = { ctx: null }
+  const input = hostRequest("/not-response")
+  try {
+    const response = await dispatchHTTPHostRequest(
+      owner,
+      function handle(ctx): Response {
+        seen.ctx = ctx
+        return {} as Response
+      },
+      input
+    )
+    expect(response.status).toBe(500)
+    expect(seen.ctx?.err() ?? null).toBeNull()
+    expect(getEventListeners(input.request.signal, "abort").length).toBe(1)
+    expect(await response.text()).toBe("Internal Server Error")
+    expect(seen.ctx?.err() ?? null).toBe(canceled)
+    expect(getEventListeners(input.request.signal, "abort").length).toBe(0)
+    expect(abortListeners(owner)).toBe(before)
+  } finally {
+    cancelOwner()
+  }
+})
+
+test("cancels the host request Context when a handler throws", async () => {
+  const [owner, cancelOwner] = withCancel(background())
+  const before = abortListeners(owner)
+  const seen: { ctx: Context | null } = { ctx: null }
+  const input = hostRequest("/throws")
+  try {
+    const response = await dispatchHTTPHostRequest(
+      owner,
+      function handle(ctx): Response {
+        seen.ctx = ctx
+        throw new Error("handler failed")
+      },
+      input
+    )
+    expect(response.status).toBe(500)
+    expect(seen.ctx?.err() ?? null).toBeNull()
+    expect(getEventListeners(input.request.signal, "abort").length).toBe(1)
+    expect(await response.text()).toBe("Internal Server Error")
+    expect(seen.ctx?.err() ?? null).toBe(canceled)
+    expect(getEventListeners(input.request.signal, "abort").length).toBe(0)
+    expect(abortListeners(owner)).toBe(before)
+  } finally {
+    cancelOwner()
+  }
+})

@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/v1/kitchen/tickets/route",
+  "body": {
+    "ticketId": "ticket-demo",
+    "station": "grill",
+    "itemCount": 3
+  },
+  "status": 201,
+  "json": {
+    "ticketId": "ticket-demo",
+    "station": "grill",
+    "kitchenEndpoint": "https://grill-a.example.test/"
+  }
+}

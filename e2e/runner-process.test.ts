@@ -244,3 +244,13 @@ test("checked infrastructure commands reject a permanent process inside a bounde
   ).rejects.toThrow("command exceeded 250ms")
   expect(performance.now() - startedAt).toBeLessThan(8_000)
 }, 12_000)
+
+test("checked infrastructure commands reject exit code 1 when stdout still has content", async () => {
+  await expect(
+    runCheckedCommand(
+      import.meta.dir,
+      [process.execPath, "-e", 'process.stdout.write("partial-output\\n");process.exit(1)'],
+      5_000
+    )
+  ).rejects.toThrow("exited 1")
+})

@@ -26,6 +26,10 @@ const transportHandler: PinoHandler = newPinoHandler(transportLogger, transport)
 declare const already: PinoAlreadyStartedError
 declare const closed: PinoDestinationClosedError
 declare const timeout: PinoDrainTimeoutError
+const alreadyCode: "GO_LIKE_PINO_ALREADY_STARTED" = already.code
+const alreadyStatus: "starting" | "running" | "stopping" | "stopped" | "failed" = already.status
+const drainCode: "GO_LIKE_PINO_DRAIN_TIMEOUT" = timeout.code
+const closedCode: "GO_LIKE_PINO_DESTINATION_CLOSED" = closed.code
 void [
   asLog,
   running,
@@ -35,5 +39,20 @@ void [
   already.code,
   closed.code,
   timeout.timeoutMs,
-  timeout.forceSupported
+  timeout.forceSupported,
+  alreadyCode,
+  alreadyStatus,
+  drainCode,
+  closedCode
 ]
+
+type Equal<Actual, Expected> =
+  (<Value>() => Value extends Actual ? 1 : 2) extends <Value>() => Value extends Expected ? 1 : 2
+    ? true
+    : false
+type Expect<Value extends true> = Value
+type IsAny<Value> = 0 extends 1 & Value ? true : false
+type Matches<Actual, Expected> = IsAny<Actual> extends true ? false : Equal<Actual, Expected>
+
+type NewPinoHandlerReturn = Expect<Matches<ReturnType<typeof newPinoHandler>, PinoHandler>>
+export type PublicTypeAssertions = [NewPinoHandlerReturn]

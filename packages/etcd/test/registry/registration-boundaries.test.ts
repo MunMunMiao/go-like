@@ -206,6 +206,66 @@ test("private ownership yields when an expired identity is claimed by another pu
   expect(etcd.entry(key)?.value).toBe("foreign")
 })
 
+test("private ownership reports replacement when another publisher overwrites a living lease", async () => {
+  const etcd = fakeEtcd()
+  const notifications: { readonly error: Error; readonly service: ServiceInstance }[] = []
+  const keepaliveTtls: string[] = []
+  const registry = newEtcdRegistry(
+    newEtcdClient({
+      address: "https://etcd.example",
+      async fetch(request: Request): Promise<Response> {
+        const response = await etcd.fetch(request)
+        if (new URL(request.url).pathname !== "/v3/lease/keepalive") return response
+        const body: unknown = await response.clone().json()
+        const result =
+          typeof body === "object" && body !== null && !Array.isArray(body)
+            ? Object.getOwnPropertyDescriptor(body, "result")?.value
+            : undefined
+        const ttl =
+          typeof result === "object" && result !== null && !Array.isArray(result)
+            ? Object.getOwnPropertyDescriptor(result, "TTL")?.value
+            : undefined
+        if (typeof ttl === "string") keepaliveTtls.push(ttl)
+        return response
+      }
+    }),
+    {
+      ttlMs: 2_000,
+      onRegistrationError(error, service): void {
+        notifications.push({ error, service })
+      }
+    }
+  )
+  await registry.register(background(), instance("one"))
+  const key = etcd.keys()[0]
+  if (key === undefined) throw new Error("registered etcd key is missing")
+  const owned = etcd.entry(key)
+  if (owned === null) throw new Error("registered etcd record is missing")
+  etcd.putRaw(key, owned.value)
+  const foreign = etcd.entry(key)
+  if (foreign === null) throw new Error("foreign etcd record is missing")
+
+  await eventually(function replacedOrRenewed(): boolean {
+    return (
+      notifications.length >= 1 ||
+      etcd.requests.filter(function keepalive(request) {
+        return new URL(request.url).pathname === "/v3/lease/keepalive"
+      }).length >= 2
+    )
+  }, 4_000)
+
+  expect(
+    notifications.map(function message(notification) {
+      return notification.error.message
+    })
+  ).toEqual(["etcd registration ownership was replaced"])
+  expect(notifications[0]?.service).toEqual(instance("one"))
+  expect(keepaliveTtls).toEqual(["5"])
+  expect(etcd.entry(key)).toMatchObject({ value: owned.value, lease: foreign.lease })
+  expect(foreign.lease).not.toBe(owned.lease)
+  await registry.deregister(background(), instance("one"))
+})
+
 test("private lease renewal reports retryable and terminal failures without logger ownership", async () => {
   const retryEtcd = fakeEtcd()
   const terminalEtcd = fakeEtcd()
@@ -315,4 +375,33 @@ test("a late retryable lease renewal from a retired generation cannot notify its
   await eventually(() => notifications.length === 1, 2_500)
   expect(notifications).toEqual([instance("two")])
   await registry.deregister(background(), instance("two"))
+})
+
+test("private lease keepalive starts halfway through the lease ttl", async () => {
+  const etcd = fakeEtcd()
+  const keepaliveAt: number[] = []
+  const started = { ms: 0 }
+  const registry = newEtcdRegistry(
+    newEtcdClient({
+      address: "https://etcd.example",
+      async fetch(request: Request): Promise<Response> {
+        if (new URL(request.url).pathname === "/v3/lease/keepalive") {
+          keepaliveAt.push(Date.now() - started.ms)
+        }
+        return etcd.fetch(request)
+      }
+    }),
+    { ttlMs: 2_000 }
+  )
+  await registry.register(background(), instance("one"))
+  started.ms = Date.now()
+  try {
+    await Bun.sleep(500)
+    expect(keepaliveAt).toEqual([])
+    await eventually(() => keepaliveAt.length >= 1, 1_400)
+    expect(keepaliveAt[0]).toBeGreaterThanOrEqual(500)
+    expect(await registry.getService(background(), "orders")).toEqual([instance("one")])
+  } finally {
+    await registry.deregister(background(), instance("one"))
+  }
 })

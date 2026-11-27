@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { decodeRow, encodeRecordPayload, encodeText } from "../../src/store/codec"
 import { newEtcdClient } from "../../src/index"
 import { captureOptions, type CapturedOptions } from "../../src/store/options"
+import { fakeEtcd } from "./helpers"
 import {
   grantLease,
   rangeExact,
@@ -148,6 +149,7 @@ describe("range and lease protocol", () => {
   test("grants and revokes exact signed lease IDs", async () => {
     expect(await grantLease(background(), script({ ID: "-7", TTL: "2" }).options, 1)).toBe("-7")
     await rejectsProtocol(grantLease(background(), script({ ID: "7", TTL: "0" }).options, 1))
+    await rejectsProtocol(grantLease(background(), script({ ID: "0", TTL: "2" }).options, 1))
     const revoked = script({ header: header("3") })
     await revokeLease(background(), revoked.options, "7")
     const request = revoked.requests[0]
@@ -158,19 +160,37 @@ describe("range and lease protocol", () => {
 
 describe("transaction protocol", () => {
   test("parses create and replacement put success with exact previous ownership", async () => {
+    const encodedKey = encodeText("protocol/key")
+    const creation = script({
+      header: header("3"),
+      succeeded: true,
+      responses: [{ response_put: { header: header("3") } }]
+    })
     const created = await transactPut(
       background(),
-      script({
-        header: header("3"),
-        succeeded: true,
-        responses: [{ response_put: { header: header("3") } }]
-      }).options,
+      creation.options,
       "protocol/key",
       "payload",
       "0",
       null
     )
     expect(created).toEqual({ succeeded: true, revision: "3", current: null })
+    const createRequest = creation.requests[0]
+    if (createRequest === undefined) throw new Error("create transaction was not captured")
+    expect(await createRequest.json()).toEqual({
+      compare: [{ target: "VERSION", result: "EQUAL", key: encodedKey, version: "0" }],
+      success: [
+        {
+          request_put: {
+            key: encodedKey,
+            value: encodeText("payload"),
+            lease: "0",
+            prev_kv: true
+          }
+        }
+      ],
+      failure: [{ request_range: { key: encodedKey } }]
+    })
 
     const previousValue = gatewayRow("protocol/key", "3")
     const previous = decodeRow(previousValue, "write")
@@ -191,13 +211,19 @@ describe("transaction protocol", () => {
     const request = replacement.requests[0]
     if (request === undefined) throw new Error("put transaction was not captured")
     const body: unknown = await request.json()
-    expect(body).toMatchObject({
-      compare: [
+    expect(body).toEqual({
+      compare: [{ target: "MOD", result: "EQUAL", key: encodedKey, mod_revision: "3" }],
+      success: [
         {
-          target: "MOD",
-          mod_revision: "3"
+          request_put: {
+            key: encodedKey,
+            value: encodeText("payload"),
+            lease: "0",
+            prev_kv: true
+          }
         }
-      ]
+      ],
+      failure: [{ request_range: { key: encodedKey } }]
     })
   })
 
@@ -235,6 +261,14 @@ describe("transaction protocol", () => {
         header: header("3"),
         succeeded: true,
         responses: [{ response_put: { header: header("3"), prev_kv: currentValue } }]
+      },
+      {
+        header: header("3"),
+        succeeded: true,
+        responses: [
+          { response_put: { header: header("3") } },
+          { response_put: { header: header("3") } }
+        ]
       }
     ]
     for (const value of malformed) {
@@ -247,25 +281,29 @@ describe("transaction protocol", () => {
   test("parses successful and failed delete transactions and validates acknowledgements", async () => {
     const previousValue = gatewayRow("protocol/key", "5")
     const previous = decodeRow(previousValue, "delete")
-    const succeeded = await transactDelete(
-      background(),
-      script({
-        header: header("6"),
-        succeeded: true,
-        responses: [
-          {
-            response_delete_range: {
-              header: header("6"),
-              deleted: "1",
-              prev_kvs: [previousValue]
-            }
+    const deleted = script({
+      header: header("6"),
+      succeeded: true,
+      responses: [
+        {
+          response_delete_range: {
+            header: header("6"),
+            deleted: "1",
+            prev_kvs: [previousValue]
           }
-        ]
-      }).options,
-      "protocol/key",
-      previous
-    )
+        }
+      ]
+    })
+    const succeeded = await transactDelete(background(), deleted.options, "protocol/key", previous)
     expect(succeeded).toMatchObject({ succeeded: true, revision: "6" })
+    const deleteRequest = deleted.requests[0]
+    if (deleteRequest === undefined) throw new Error("delete transaction was not captured")
+    const encodedKey = encodeText("protocol/key")
+    expect(await deleteRequest.json()).toEqual({
+      compare: [{ target: "MOD", result: "EQUAL", key: encodedKey, mod_revision: "5" }],
+      success: [{ request_delete_range: { key: encodedKey, prev_kv: true } }],
+      failure: [{ request_range: { key: encodedKey } }]
+    })
 
     const failed = await transactDelete(
       background(),
@@ -319,5 +357,32 @@ describe("transaction protocol", () => {
         transactDelete(background(), script(value).options, "protocol/key", previous)
       )
     }
+  })
+
+  test("a mismatched revision does not commit the put or the delete", async () => {
+    const backend = fakeEtcd()
+    const options = captureOptions(
+      newEtcdClient({ address: "http://etcd.test", fetch: backend.fetch })
+    )
+    const payload = encodeRecordPayload(
+      { key: "protocol/key", value: new Uint8Array([1]), metadata: { owner: "protocol" } },
+      "operation",
+      null
+    )
+    const created = await transactPut(background(), options, "protocol/key", payload, "0", null)
+    expect(created.succeeded).toBe(true)
+    const occupied = await transactPut(background(), options, "protocol/key", payload, "0", null)
+    expect(occupied.succeeded).toBe(false)
+    expect(occupied.current?.record.revision).toBe(created.revision)
+
+    const stale = decodeRow(gatewayRow("protocol/key", "99"), "write")
+    const conflict = await transactPut(background(), options, "protocol/key", payload, "0", stale)
+    expect(conflict.succeeded).toBe(false)
+    expect(conflict.current?.record.revision).toBe(created.revision)
+
+    const removed = await transactDelete(background(), options, "protocol/key", stale)
+    expect(removed.succeeded).toBe(false)
+    const current = await rangeExact(background(), options, "read", "protocol/key")
+    expect(current.row?.record.revision).toBe(created.revision)
   })
 })

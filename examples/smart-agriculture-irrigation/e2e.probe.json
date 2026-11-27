@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/v1/irrigation-decisions",
+  "body": {
+    "fieldId": "field-1",
+    "soilMoisturePercent": 20,
+    "observedAt": { "$now": -30000 },
+    "requestedLiters": 80
+  },
+  "status": 201,
+  "json": {
+    "fieldId": "field-1",
+    "status": "scheduled",
+    "liters": 80
+  }
+}

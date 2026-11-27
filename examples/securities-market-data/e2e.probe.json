@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/market-quotes",
+  "body": {
+    "symbol": "LIKE",
+    "sequence": 1,
+    "bidPriceMicros": 100000,
+    "bidQuantity": 20,
+    "askPriceMicros": 100005,
+    "askQuantity": 15
+  },
+  "status": 202,
+  "json": {
+    "symbol": "LIKE",
+    "sequence": 1,
+    "bidPriceMicros": 100000,
+    "askPriceMicros": 100005
+  }
+}

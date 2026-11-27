@@ -40,6 +40,20 @@ describe("pharmacy prescription", () => {
     expect(inventory.available(background(), "drug-a")).toBe(2)
   })
 
+  test("dispenses the prescription and empties stock when available equals the quantity", async () => {
+    const repository = newMemoryPrescriptionRepository({
+      prescriptions: [issuedPrescription(2)]
+    })
+    const inventory = newMemoryPharmacyInventory({ stock: { "drug-a": 2 } })
+    const dispense = newDispensePrescription(repository, inventory)
+
+    expect(
+      (await dispense(background(), { requestId: "request-exact", prescriptionId: "rx-1" })).status
+    ).toBe("dispensed")
+    expect(repository.get(background(), "rx-1")?.status).toBe("dispensed")
+    expect(inventory.available(background(), "drug-a")).toBe(0)
+  })
+
   test("dispenses once and keeps an idempotent retry from taking stock twice", async () => {
     const repository = newMemoryPrescriptionRepository({
       prescriptions: [issuedPrescription()]

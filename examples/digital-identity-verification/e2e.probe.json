@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/v1/identity-verifications",
+  "body": {
+    "requestId": "request-demo",
+    "applicantReference": "applicant-demo",
+    "providerId": "trusted-demo",
+    "documentDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "status": 201,
+  "json": {
+    "requestId": "request-demo",
+    "applicantReference": "applicant-demo",
+    "providerId": "trusted-demo",
+    "decision": "verified"
+  }
+}

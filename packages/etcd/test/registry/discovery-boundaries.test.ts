@@ -402,3 +402,43 @@ test("watch stops an admitted owner when its caller cancels during range body co
 
   await expect(registry.watch(caller[0], "orders")).rejects.toBe(failure)
 })
+
+test("resident watch doubles the retry delay and then keeps waiting retryMaximumMs", async () => {
+  const retryInitialMs = 40
+  const retryMaximumMs = 160
+  const watchedAt: number[] = []
+  const fetch: Fetch = async function fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === "/v3/kv/range") return emptyRange()
+    watchedAt.push(performance.now())
+    return watchResponse([], true)
+  }
+  const registry = newEtcdRegistry(newEtcdClient({ fetch, address: "https://etcd.example" }), {
+    retryInitialMs,
+    retryMaximumMs
+  })
+  const watcher = await registry.watch(background(), "orders")
+  try {
+    await eventually(() => watchedAt.length >= 5, 8_000)
+    const first = watchedAt[0]
+    const second = watchedAt[1]
+    const third = watchedAt[2]
+    const fourth = watchedAt[3]
+    const fifth = watchedAt[4]
+    if (
+      first === undefined ||
+      second === undefined ||
+      third === undefined ||
+      fourth === undefined ||
+      fifth === undefined
+    ) {
+      throw new Error("resident watch did not record five attempts")
+    }
+    expect(second - first).toBeGreaterThanOrEqual(retryInitialMs - 10)
+    expect(third - second).toBeGreaterThanOrEqual(retryInitialMs * 2 - 20)
+    expect(fourth - third).toBeGreaterThanOrEqual(retryMaximumMs * 0.9)
+    expect(fifth - fourth).toBeGreaterThanOrEqual(retryMaximumMs - 40)
+    await eventually(() => watchedAt.length >= 10, 8_000)
+  } finally {
+    await watcher.stop(background())
+  }
+})

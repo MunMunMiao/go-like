@@ -1,0 +1,6 @@
+{
+  "method": "GET",
+  "path": "/hello",
+  "status": 200,
+  "json": { "method": "GET", "path": "/hello" }
+}

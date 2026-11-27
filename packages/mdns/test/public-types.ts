@@ -95,6 +95,12 @@ const snapshot: MDNSOptions = {
   ttlMs: 120_000,
   onRegistrationError: null
 }
+// @ts-expect-error MDNSOptions domain is an immutable snapshot.
+snapshot.domain = "other.local."
+// @ts-expect-error MDNSOptions interface ids are an immutable snapshot.
+snapshot.interfaceIds = ["en1"]
+// @ts-expect-error MDNSOptions families are an immutable snapshot.
+snapshot.families = ["ipv6"]
 const address: MDNSAddress = { family: "ipv4", address: "224.0.0.251", port: 5_353 }
 const memoryNetwork: MemoryMDNSNetwork = newMemoryMDNSNetwork()
 const memoryHost: MemoryMDNSHost = memoryNetwork.host("types")

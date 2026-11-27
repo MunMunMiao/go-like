@@ -14,6 +14,7 @@ import {
 } from "@go-like/core/testing"
 import type { SpanContext } from "@go-like/core/trace"
 import {
+  SpanStatusCode,
   context,
   trace,
   type Context as OtelContext,
@@ -278,4 +279,92 @@ test("tracer, meter, log, and propagator sockets", async () => {
     await traces.close()
     await meters.close()
   }
+})
+
+test("an exported span keeps attributes, event attributes, error status, and recorded exceptions", async () => {
+  const retained = retainingExporter()
+  const native = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter: retained.exporter })]
+  })
+  const provider = newOtelTracerProvider(native)
+  try {
+    const span = provider.startSpan(background(), { name: "payload" }, "payload", {
+      kind: "internal",
+      attributes: Object.freeze({}),
+      links: Object.freeze([]),
+      root: true
+    })
+    span.setAttributes(Object.freeze({ "service.name": "orders" }))
+    span.addEvent("rich", Object.freeze({ "go_like.lifecycle.tier": "server" }))
+    span.setStatus("error", "downstream failed")
+    span.recordError(new Error("secret failure text"))
+    span.recordError("plain", Object.freeze({ "error.type": "Error" }))
+    span.end()
+    expect(retained.spans.map((item) => item.name)).toEqual(["payload"])
+    const exported = retained.spans[0]
+    if (exported === undefined) throw new Error("payload span was not exported")
+    expect(exported.attributes["service.name"]).toBe("orders")
+    expect(exported.attributes["error.type"]).toBe("Error")
+    expect(
+      exported.events.map((event) => ({
+        name: event.name,
+        tier: event.attributes?.["go_like.lifecycle.tier"] ?? null,
+        type: event.attributes?.["exception.type"] ?? null,
+        message: event.attributes?.["exception.message"] ?? null
+      }))
+    ).toEqual([
+      { name: "rich", tier: "server", type: null, message: null },
+      { name: "exception", tier: null, type: "Error", message: "secret failure text" },
+      { name: "exception", tier: null, type: null, message: "plain" }
+    ])
+    expect(exported.status).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: "downstream failed"
+    })
+  } finally {
+    await provider.lifecycle.stop(background())
+  }
+})
+
+test("emitted logs map each level to its OpenTelemetry severity number and text", () => {
+  const emitted: {
+    readonly body: unknown
+    readonly severityNumber: number | undefined
+    readonly severityText: string | undefined
+  }[] = []
+  const handler = newOtelLogHandler({
+    getLogger() {
+      return {
+        enabled: () => true,
+        emit(record: {
+          readonly body?: unknown
+          readonly severityNumber?: number
+          readonly severityText?: string
+        }) {
+          emitted.push({
+            body: record.body,
+            severityNumber: record.severityNumber,
+            severityText: record.severityText
+          })
+        }
+      }
+    },
+    shutdown: () => Promise.resolve()
+  } as never)
+  const levels = ["debug", "info", "warn", "error"] as const
+  for (const level of levels) {
+    handler.handle(background(), {
+      time: 0,
+      level,
+      message: level,
+      event: "",
+      attrs: Object.freeze({})
+    })
+  }
+  expect(emitted).toEqual([
+    { body: "debug", severityNumber: LogSeverityNumber.debug, severityText: "DEBUG" },
+    { body: "info", severityNumber: LogSeverityNumber.info, severityText: "INFO" },
+    { body: "warn", severityNumber: LogSeverityNumber.warn, severityText: "WARN" },
+    { body: "error", severityNumber: LogSeverityNumber.error, severityText: "ERROR" }
+  ])
 })

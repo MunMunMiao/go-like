@@ -1,4 +1,12 @@
-import { background, cause, withCancel, withTimeout, type Context } from "../context"
+import {
+  background,
+  cause,
+  deadlineExceeded,
+  waitForContext,
+  withCancel,
+  withTimeout,
+  type Context
+} from "../context"
 import type { ConformanceCase } from "../testing/case"
 
 import { expiresIn, ifAbsent, ifRevision, limit, prefix, cursor as resume } from "./options"
@@ -189,11 +197,17 @@ function normalizeError(value: unknown): Error {
     : Object.freeze(new Error("Store conformance observed a non-Error rejection"))
 }
 
-/** Runs one operation under a portable conformance-owned Context deadline. */
+/**
+ * Runs one operation under a portable conformance-owned Context deadline. A hung operation
+ * rejects with deadlineExceeded, which callers observing an expected rejection must rethrow.
+ */
 async function bounded<T>(timeoutMs: number, operation: (ctx: Context) => Promise<T>): Promise<T> {
   const [ctx, cancel] = withTimeout(background(), timeoutMs)
   try {
-    return await Promise.resolve().then(() => operation(ctx))
+    return await waitForContext(
+      ctx,
+      Promise.resolve().then(() => operation(ctx))
+    )
   } finally {
     cancel()
   }
@@ -254,6 +268,7 @@ async function rejectsCode(operation: () => Promise<unknown>, code: string): Pro
   try {
     await operation()
   } catch (value) {
+    if (value === deadlineExceeded) throw value
     observed = value
   }
   ensure(isObjectLike(observed) && "code" in observed && observed.code === code, `expected ${code}`)
@@ -266,6 +281,7 @@ async function rejectsTypeError(operation: () => Promise<unknown>): Promise<void
   try {
     await operation()
   } catch (value) {
+    if (value === deadlineExceeded) throw value
     observed = value
   }
   ensure(observed instanceof TypeError, "unsupported Store option did not reject with TypeError")
@@ -506,8 +522,11 @@ function cancellationCase(subject: CapturedSubject): StoreConformanceCase {
         const expected = cause(ctx) ?? ctx.err()
         let observed: unknown = null
         try {
-          await Promise.resolve().then(() => store.write(ctx, input(key)))
+          // The provider must receive the caller's canceled Context, so the callback ignores
+          // the bound's own Context while the wait stays bounded.
+          await bounded(subject.convergenceTimeoutMs, () => store.write(ctx, input(key)))
         } catch (value) {
+          if (value === deadlineExceeded) throw value
           observed = value
         }
         ensure(observed === expected, "pre-canceled write did not preserve Context cause")
@@ -552,6 +571,10 @@ function sharedWriterCase(subject: CapturedSubject): StoreConformanceCase {
               second.write(ctx, input(key, new Uint8Array([2])), ifAbsent())
             )
           ])
+          for (const attempt of attempts) {
+            if (attempt.status === "rejected" && attempt.reason === deadlineExceeded)
+              throw attempt.reason
+          }
           const successes = attempts.filter((result) => result.status === "fulfilled")
           const failures = attempts.filter((result) => result.status === "rejected")
           ensure(successes.length === 1, "concurrent ifAbsent admitted more than one writer")

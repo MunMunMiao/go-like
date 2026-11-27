@@ -217,6 +217,23 @@ test("circuit transitions record open as warn and half_open and closed as info",
   ).toEqual(["open", "half_open", "closed"])
 })
 
+test("a half-open transition first observed by snapshot is recorded on the next execute", async () => {
+  const recorder = newTelemetryRecorder()
+  const ctx = operationContext(recorder)
+  const breaker = newCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 0, name: "payments" })
+  await expect(breaker.execute(ctx, async () => Promise.reject(new Error(secret)))).rejects.toThrow(
+    secret
+  )
+  expect(breaker.snapshot().state).toBe("half-open")
+  await expect(breaker.execute(ctx, async () => "ok")).resolves.toBe("ok")
+  expect(
+    recorder
+      .logs()
+      .filter((item) => item.record.event === LogEvent.circuitBreakerTransition)
+      .map((item) => item.record.attrs[AttributeKey.circuitBreakerState])
+  ).toEqual(["open", "half_open", "closed"])
+})
+
 test("an unnamed breaker uses _OTHER and records nothing without telemetry", async () => {
   const recorder = newTelemetryRecorder()
   const traced = withTelemetry(background(), recorder.telemetry)

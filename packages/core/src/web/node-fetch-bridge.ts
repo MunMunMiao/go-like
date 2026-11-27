@@ -32,7 +32,9 @@
  *    dead code, so that wrapper class is omitted entirely.
  * Everything else (lazy Request materialization, buffered-body recovery after a client
  * disconnect, streaming body writes, header/content-length handling) is preserved
- * behavior-for-behavior from upstream.
+ * behavior-for-behavior from upstream, except that reading a body cut short by a disconnect
+ * rejects even when the read starts after the disconnect, instead of waiting for an event Bun
+ * never emits.
  */
 
 import {
@@ -255,7 +257,10 @@ function consumeBodyDirectOnce(request: BridgeRequestView): Promise<never> | und
   return undefined
 }
 
-/** Waits for the full body, recovering an already-buffered body across a clean ECONNRESET. */
+/**
+ * Waits for the full body, recovering an already-buffered body across a clean ECONNRESET.
+ * A body cut short by a disconnect rejects with ECONNRESET even when the disconnect came first.
+ */
 function readBodyDirect(request: BridgeRequestView): Promise<Buffer> {
   if (request[bodyBufferKey]) return Promise.resolve(request[bodyBufferKey])
   if (request[bodyReadPromiseKey]) return request[bodyReadPromiseKey]
@@ -305,6 +310,10 @@ function readBodyDirect(request: BridgeRequestView): Promise<Buffer> {
       if (settled) return
       if (incoming.readableEnded) onEnd()
       else if (incoming.errored) onError(incoming.errored)
+      // Bun records no error on a stream destroyed while nothing listened for 'error', and no
+      // event follows. Reject like a listener that was attached before the disconnect.
+      else if (incoming.destroyed)
+        onError(Object.assign(new Error("aborted"), { code: "ECONNRESET" }))
     })
   })
   request[bodyReadPromiseKey] = promise

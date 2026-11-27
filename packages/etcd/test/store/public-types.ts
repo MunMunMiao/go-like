@@ -24,3 +24,14 @@ declare const uncertain: EtcdStoreUncertainError
 declare const cleanup: EtcdStoreCleanupError
 
 void [structural, compacted, leaseLost, uncertain, cleanup]
+
+type Equal<Actual, Expected> =
+  (<Value>() => Value extends Actual ? 1 : 2) extends <Value>() => Value extends Expected ? 1 : 2
+    ? true
+    : false
+type Expect<Value extends true> = Value
+type IsAny<Value> = 0 extends 1 & Value ? true : false
+type Matches<Actual, Expected> = IsAny<Actual> extends true ? false : Equal<Actual, Expected>
+
+type NewEtcdStoreReturn = Expect<Matches<ReturnType<typeof newEtcdStore>, EtcdStore>>
+export type PublicTypeAssertions = [NewEtcdStoreReturn]

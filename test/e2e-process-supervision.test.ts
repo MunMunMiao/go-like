@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { closeSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -584,6 +584,61 @@ test("native POSIX preflight reports controller stderr when smoke startup fails"
   }
 }, 10_000)
 
+test("concurrent preflights in separate processes build the native POSIX helper without racing", async () => {
+  if (process.platform === "win32") return
+  const root = await mkdtemp(join(tmpdir(), "go-like-native-race-"))
+  const nativeDirectory = join(root, "e2e/harness/native")
+  await mkdir(nativeDirectory, { recursive: true })
+  await Promise.all(
+    ["go-like_e2e_posix_controller.c", "go-like_e2e_posix_protocol.h"].map((name) =>
+      copyFile(join(Root, "e2e/harness/native", name), join(nativeDirectory, name))
+    )
+  )
+  // Separate processes are required: the in-process build uses spawnSync and cannot interleave.
+  // Each child reports ready, then starts its preflight only when the parent closes its stdin, so
+  // every build begins at the same moment instead of depending on process start-up jitter.
+  const script = [
+    `import { createProcessSupervisor } from ${JSON.stringify(join(Root, "e2e/harness/process.ts"))}`,
+    `const supervisor = await createProcessSupervisor("managed", ${JSON.stringify(root)})`,
+    'console.log("ready")',
+    "await Bun.stdin.text()",
+    "try { await supervisor.preflight() } finally { await supervisor.close() }"
+  ].join("\n")
+  const children = Array.from({ length: 8 }, () =>
+    Bun.spawn([process.execPath, "-e", script], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+  )
+  try {
+    await Promise.all(
+      children.map(async (child) => {
+        const reader = child.stdout.getReader()
+        const first = await reader.read()
+        reader.releaseLock()
+        if (first.done || !new TextDecoder().decode(first.value).includes("ready")) {
+          throw new Error("child exited before it was ready")
+        }
+      })
+    )
+    await Promise.all(children.map((child) => child.stdin.end()))
+    const results = await Promise.all(
+      children.map(async (child) => ({
+        exitCode: await child.exited,
+        stderr: await new Response(child.stderr).text()
+      }))
+    )
+    expect(
+      results
+        .filter((result) => result.exitCode !== 0)
+        .map((result) => `exit ${result.exitCode}: ${result.stderr.slice(0, 400)}`)
+    ).toEqual([])
+    expect(await readdir(join(root, ".artifacts/e2e-native"))).toEqual([
+      "go-like-e2e-posix-controller"
+    ])
+  } finally {
+    for (const child of children) child.kill()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 90_000)
+
 test("native POSIX supervisor closes caller-owned extra stdio descriptors", async () => {
   if (process.platform === "win32") return
   const before = await processFileDescriptorCount()
@@ -629,6 +684,8 @@ test("native POSIX supervisor preserves argv, environment, output, and natural e
   if (process.platform === "win32") return
   const supervisor = await nativeSupervisor()
   const secret = "native-supervisor-secret"
+  const abortController = new AbortController()
+  const listenerBaseline = getEventListeners(abortController.signal, "abort").length
   let streamed = ""
   try {
     const result = await supervisor.run(Root, {
@@ -636,6 +693,7 @@ test("native POSIX supervisor preserves argv, environment, output, and natural e
       command: [process.execPath, runnerFixture("diagnostics.ts"), "failure"],
       environment: { GO_LIKE_E2E_CANARY: secret },
       knownSecrets: [secret],
+      signal: abortController.signal,
       timeoutMs: 2_000,
       onStdout: (value) => {
         streamed += value
@@ -657,6 +715,7 @@ test("native POSIX supervisor preserves argv, environment, output, and natural e
     expect(`${result.stdout}${result.stderr}${streamed}`).not.toContain(secret)
     expect(`${result.stdout}${result.stderr}${streamed}`).toContain("<redacted>")
     expect(result.durationMs).toBeLessThan(2_000)
+    expect(getEventListeners(abortController.signal, "abort")).toHaveLength(listenerBaseline)
   } finally {
     await supervisor.close()
   }
@@ -828,6 +887,7 @@ test("native POSIX hard-only abort skips TERM and preserves abort result", async
   const directory = await mkdtemp(join(tmpdir(), "go-like-native-hard-only-abort-"))
   const termMarker = join(directory, "term.sent")
   const abortController = new AbortController()
+  const listenerBaseline = getEventListeners(abortController.signal, "abort").length
   const supervisor = await nativeSupervisor()
   let ready = false
   const running = supervisor.run(Root, {
@@ -857,6 +917,7 @@ test("native POSIX hard-only abort skips TERM and preserves abort result", async
       residual: "zero-observed"
     })
     expect(await Bun.file(termMarker).exists()).toBe(false)
+    expect(getEventListeners(abortController.signal, "abort")).toHaveLength(listenerBaseline)
   } finally {
     abortController.abort("hard-only-abort")
     await running.catch(() => {})

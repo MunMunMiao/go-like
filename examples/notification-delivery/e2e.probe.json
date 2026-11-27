@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/v1/notifications/deliver",
+  "body": {
+    "messageId": "demo-1",
+    "channel": "email",
+    "destination": "ops@example.test",
+    "body": "incident opened"
+  },
+  "status": 202,
+  "json": {
+    "messageId": "demo-1",
+    "channel": "email",
+    "providerReference": "provider-demo-1",
+    "status": "accepted"
+  }
+}

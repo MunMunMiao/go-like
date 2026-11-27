@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { SQL } from "bun"
 
 import { afterStart, name, newApp, resources, server } from "@go-like/core"
-import { background } from "@go-like/core/context"
+import { background, canceled, withCancel } from "@go-like/core/context"
 import type { Server } from "@go-like/core/lifecycle"
 import type { NatsConnection } from "@nats-io/transport-node"
 
@@ -248,6 +248,33 @@ describe("payment application lifecycle", () => {
     ).rejects.toMatchObject({
       code: "PAYMENT_VALIDATION"
     })
+  })
+
+  test("rejects a canceled payment before it starts a financial operation", async () => {
+    let calls = 0
+    const sql = Object.assign(
+      (() => {
+        calls += 1
+        return Promise.resolve([])
+      }) as unknown as SQL,
+      {
+        async begin<T>(): Promise<T> {
+          calls += 1
+          return Object.freeze({
+            transactionId: "mutant-transaction",
+            eventId: "mutant-event",
+            replayed: false
+          }) as T
+        }
+      }
+    ) as SQL
+    const [ctx, cancel] = withCancel(background())
+    cancel()
+
+    await expect(postPayment(ctx, sql, "tenant_1", "request-1", validPayment)).rejects.toBe(
+      canceled
+    )
+    expect(calls).toBe(0)
   })
 
   test("rejects invalid publisher setup and reports publish failures", async () => {

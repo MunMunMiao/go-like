@@ -35,6 +35,32 @@ function turn(): Promise<void> {
   })
 }
 
+const MaximumWatchFrameBytes = 1_048_576
+
+/** Builds one valid change frame whose buffered text is an exact length. */
+function changeFrame(length: number, newline: boolean): Uint8Array {
+  const prefix = '{"result":{"header":{"revision":"2"},"events":[{}],"pad":"'
+  const suffix = '"}}'
+  const ending = newline ? "\n" : ""
+  const pad = length - prefix.length - suffix.length - ending.length
+  if (pad < 1) throw new Error("change frame fixture exceeds its target")
+  return new TextEncoder().encode(`${prefix}${" ".repeat(pad)}${suffix}${ending}`)
+}
+
+/** Splits one frame so the limit applies to the accumulated buffer, not one read. */
+function chunkedFrame(bytes: Uint8Array): Response {
+  const split = 524_287
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller): void {
+        controller.enqueue(bytes.slice(0, split))
+        controller.enqueue(bytes.slice(split))
+        controller.close()
+      }
+    })
+  )
+}
+
 describe("etcd configuration protocol boundaries", () => {
   test("preserves retry timer allocation failure and leaves the watcher stoppable", async () => {
     const timerFailure = new Error("retry timer allocation failed")
@@ -387,6 +413,29 @@ describe("etcd configuration protocol boundaries", () => {
     await watcher.next(background())
     await turn()
     await watcher.next(background())
+    await watcher.stop(background())
+  })
+
+  test("admits a chunked watch frame of exactly 1 MiB", async () => {
+    const config = source(async function exactFrame() {
+      return chunkedFrame(changeFrame(MaximumWatchFrameBytes, true))
+    })
+    const watcher = await config.watch?.(background(), "1")
+    if (watcher === undefined) throw new Error("watcher missing")
+    await watcher.next(background())
+    await watcher.stop(background())
+  })
+
+  test("rejects a chunked watch frame above 1 MiB when it has no newline", async () => {
+    const config = source(async function oversizedFrame() {
+      return chunkedFrame(changeFrame(MaximumWatchFrameBytes + 1, false))
+    })
+    const watcher = await config.watch?.(background(), "1")
+    if (watcher === undefined) throw new Error("watcher missing")
+    await expect(watcher.next(background())).rejects.toMatchObject({
+      code: "GO_LIKE_ETCD_PROTOCOL",
+      operation: "config.watch"
+    })
     await watcher.stop(background())
   })
 })

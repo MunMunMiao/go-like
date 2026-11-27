@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { background, withCancel } from "../../src/context"
+import { background, withCancelCause } from "../../src/context"
 import { snapshotServiceInstance } from "../../src/registry/snapshot"
 import { newIdentityLocks, startHeartbeat } from "../../src/registry/provider"
 import { LogEvent, LogField, withTelemetry } from "../../src/telemetry"
@@ -97,9 +97,16 @@ test("rejects invalid heartbeat options and a canceled register context", () => 
   expect(() => startHeartbeat(background(), { ...base, message: "" })).toThrow(TypeError)
   expect(() => startHeartbeat(background(), { ...base, locks: null as never })).toThrow(TypeError)
   expect(() => startHeartbeat(background(), { ...base, intervalMs: -1 })).toThrow(RangeError)
-  const [ctx, cancel] = withCancel(background())
-  cancel()
-  expect(() => startHeartbeat(ctx, base)).toThrow()
+  const marker = new Error("caller cancel cause")
+  const [ctx, cancel] = withCancelCause(background())
+  cancel(marker)
+  let caught: unknown
+  try {
+    startHeartbeat(ctx, base)
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBe(marker)
 })
 
 test("a lock rejection, a throwing lost callback, and a non-Error renewal all leave the loop", async () => {

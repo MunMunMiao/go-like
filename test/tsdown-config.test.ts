@@ -57,6 +57,17 @@ test("rejects exports outside src", () => {
   )
 })
 
+test("rejects a non-canonical package export target", () => {
+  for (const target of ["./src/a/../b.ts", "./src/./b.ts", "./src/nested/../../outside.ts"]) {
+    expect(() =>
+      packageEntries({
+        ...source,
+        exports: { ".": "./src/index.ts", "./b": target }
+      })
+    ).toThrow(`package export must stay inside src: ${target}`)
+  }
+})
+
 test("builds a subpath-only package without root manifest fields", async () => {
   const root = await mkdtemp(join(tmpdir(), "go-like-dist-manifest-"))
   try {

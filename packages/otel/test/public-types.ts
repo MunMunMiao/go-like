@@ -77,3 +77,26 @@ void startedStatus
 void timeoutCode
 void timeoutMs
 void missingCode
+
+type Equal<Actual, Expected> =
+  (<Value>() => Value extends Actual ? 1 : 2) extends <Value>() => Value extends Expected ? 1 : 2
+    ? true
+    : false
+type Expect<Value extends true> = Value
+type IsAny<Value> = 0 extends 1 & Value ? true : false
+type Matches<Actual, Expected> = IsAny<Actual> extends true ? false : Equal<Actual, Expected>
+
+type NewOtelTracerProviderReturn = Expect<
+  Matches<ReturnType<typeof newOtelTracerProvider>, OtelTracerProvider>
+>
+type NewOtelMeterProviderReturn = Expect<
+  Matches<ReturnType<typeof newOtelMeterProvider>, OtelMeterProvider>
+>
+type NewOtelLogHandlerReturn = Expect<Matches<ReturnType<typeof newOtelLogHandler>, OtelLogHandler>>
+type NewOtelPropagatorReturn = Expect<Matches<ReturnType<typeof newOtelPropagator>, Propagator>>
+export type PublicTypeAssertions = [
+  NewOtelTracerProviderReturn,
+  NewOtelMeterProviderReturn,
+  NewOtelLogHandlerReturn,
+  NewOtelPropagatorReturn
+]

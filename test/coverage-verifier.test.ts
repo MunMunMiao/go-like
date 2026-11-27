@@ -133,3 +133,45 @@ test.each([
   expect(result.exitCode).toBe(1)
   expect(result.stderr).toBe(`packages/example/src/index.ts is not fully covered: ${expected}\n`)
 })
+
+const covered = "FNF:1\nFNH:1\nLF:1\nLH:1\nend_of_record\n"
+
+async function otherExample(root: string): Promise<void> {
+  await mkdir(join(root, "examples/other/src"), { recursive: true })
+  await Promise.all([
+    writeFile(
+      join(root, "examples/other/package.json"),
+      JSON.stringify({ scripts: { "test:e2e": "bun src/main.ts" } })
+    ),
+    writeFile(join(root, "examples/other/src/main.ts"), "console.log('other')\n"),
+    writeFile(join(root, "examples/other/src/x.ts"), "export const other = 1\n")
+  ])
+}
+
+test("rejects a coverage record that names a source in another workspace", async () => {
+  const source = "../../examples/other/src/x.ts"
+  const root = await fixture(`SF:src/index.ts\n${covered}SF:${source}\n${covered}`)
+  await otherExample(root)
+
+  const result = await verify(root)
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr).toBe(
+    `packages/example/.artifacts/coverage/lcov.info references a source outside the production inventory: ${source}\n`
+  )
+})
+
+test("rejects an absolute coverage source path that escapes the reporting workspace", async () => {
+  const root = await fixture(`SF:src/index.ts\n${covered}`)
+  await otherExample(root)
+  const source = `${root}/packages/example/../../examples/other/src/x.ts`
+  await writeFile(
+    join(root, "packages/example/.artifacts/coverage/lcov.info"),
+    `SF:src/index.ts\n${covered}SF:${source}\n${covered}`
+  )
+
+  const result = await verify(root)
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr).toBe(
+    `packages/example/.artifacts/coverage/lcov.info references a source outside the production inventory: ${source}\n`
+  )
+})

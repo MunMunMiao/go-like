@@ -234,6 +234,32 @@ test("handler failure terminates only that subscriber and preserves Error identi
   expect(healthy).toEqual([1, 2, 3])
 })
 
+test("a later publish resolves after a settled handler failure without unsubscribing", async () => {
+  const broker = newMemoryBroker()
+  const failure = new Error("boom")
+  let failingCalls = 0
+  await broker.subscribe(background(), "events", () => {
+    failingCalls += 1
+    throw failure
+  })
+  const healthy: number[] = []
+  await broker.subscribe(background(), "events", (_ctx, event) => {
+    healthy.push(event.message.body[0] ?? -1)
+  })
+
+  await expect(
+    broker.publish(background(), "events", { headers: {}, body: new Uint8Array([1]) })
+  ).rejects.toBe(failure)
+  expect(failingCalls).toBe(1)
+  expect(healthy).toEqual([1])
+
+  await expect(
+    broker.publish(background(), "events", { headers: {}, body: new Uint8Array([2]) })
+  ).resolves.toBeUndefined()
+  expect(failingCalls).toBe(1)
+  expect(healthy).toEqual([1, 2])
+})
+
 test("waits healthy deliveries and aggregates failures in subscription order", async () => {
   const broker = newMemoryBroker()
   const firstFailure = new Error("first")

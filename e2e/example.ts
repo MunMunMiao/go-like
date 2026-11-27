@@ -2,6 +2,7 @@ import { createConnection, createServer } from "node:net"
 import { resolve } from "node:path"
 
 import { errorSummary } from "./harness/diagnostics"
+import { loadExampleProbe, matchExampleProbe, probeRequestInit } from "./example-probe"
 import { authorityToEnvironment } from "./harness/owned-docker"
 import { createProcessSupervisor, type ProcessSupervisor } from "./harness/process"
 
@@ -83,6 +84,7 @@ export async function runExample(
   try {
     if (ownedSupervisor !== null) await ownedSupervisor.preflight()
     const name = String((await Bun.file(resolve(cwd, "package.json")).json()).name)
+    const probe = await loadExampleProbe(cwd, name)
     const port = await freePort()
     const commandController = new AbortController()
     const completedRequest = new Error("example request completed")
@@ -141,9 +143,14 @@ export async function runExample(
         signal === undefined
           ? AbortSignal.timeout(3_000)
           : AbortSignal.any([signal, AbortSignal.timeout(3_000)])
-      const response = await fetch(`${origin}/`, { signal: requestSignal })
-      await response.arrayBuffer()
-      if (response.status >= 500) throw new Error(`${name} returned HTTP ${response.status}`)
+      const response = await fetch(`${origin}${probe.path}`, {
+        ...probeRequestInit(probe),
+        signal: requestSignal
+      })
+      const mismatch = matchExampleProbe(probe, response.status, await response.text())
+      if (mismatch !== null) {
+        throw new Error(`${name} probe ${probe.method} ${probe.path} failed: ${mismatch}`)
+      }
 
       commandController.abort(completedRequest)
       const commandResult = await running

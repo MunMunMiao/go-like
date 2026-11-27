@@ -48,6 +48,14 @@ interface FakeStreamingHTTP1Response {
   listenerCount(event: string): number
 }
 
+interface BackpressuredHTTP1Response {
+  readonly response: IncomingMessage
+  readonly held: readonly Uint8Array[]
+  readonly pauseCount: number
+  readonly resumeCount: number
+  push(chunk: Uint8Array): void
+}
+
 /** Returns one Promise rejection without imposing runtime-specific Error branding. */
 async function rejection(work: Promise<unknown>): Promise<unknown> {
   try {
@@ -418,6 +426,114 @@ function fakeStreamingHTTP1Response(status = 200): FakeStreamingHTTP1Response {
   }
 }
 
+/** Creates one HTTP/1 response that withholds data events while the native source is paused. */
+function backpressuredHTTP1Response(): BackpressuredHTTP1Response {
+  const listeners = new Map<string, Set<(...values: readonly unknown[]) => void>>()
+  const once = new Map<string, Set<(...values: readonly unknown[]) => void>>()
+  const held: Uint8Array[] = []
+  let paused = true
+  let destroyed = false
+  let pauseCount = 0
+  let resumeCount = 0
+  const response: IncomingMessage = Object.create(null)
+  /** Adds one native response observer. */
+  function add(event: string, listener: (...values: readonly unknown[]) => void): void {
+    const selected = listeners.get(event) ?? new Set()
+    selected.add(listener)
+    listeners.set(event, selected)
+  }
+  /** Publishes one native response event to a stable observer snapshot. */
+  function emit(event: string, ...values: readonly unknown[]): void {
+    const selected = listeners.get(event)
+    if (selected === undefined) return
+    const singleUse = once.get(event)
+    for (const listener of Array.from(selected)) {
+      if (singleUse?.has(listener) === true) {
+        selected.delete(listener)
+        singleUse.delete(listener)
+      }
+      listener(...values)
+    }
+  }
+  /** Emits held chunks until the native source is paused again. */
+  function flush(): void {
+    while (!paused && held.length > 0) {
+      const chunk = held.shift()
+      if (chunk === undefined) return
+      emit("data", chunk)
+    }
+  }
+  Object.defineProperties(response, {
+    statusCode: { value: 200 },
+    statusMessage: { value: "OK" },
+    headers: { value: Object.freeze({}) },
+    destroyed: {
+      get(): boolean {
+        return destroyed
+      }
+    },
+    on: {
+      value(event: string, listener: (...values: readonly unknown[]) => void): IncomingMessage {
+        add(event, listener)
+        return response
+      }
+    },
+    once: {
+      value(event: string, listener: (...values: readonly unknown[]) => void): IncomingMessage {
+        add(event, listener)
+        const selected = once.get(event) ?? new Set()
+        selected.add(listener)
+        once.set(event, selected)
+        return response
+      }
+    },
+    off: {
+      value(event: string, listener: (...values: readonly unknown[]) => void): IncomingMessage {
+        listeners.get(event)?.delete(listener)
+        once.get(event)?.delete(listener)
+        return response
+      }
+    },
+    pause: {
+      value(): IncomingMessage {
+        pauseCount += 1
+        paused = true
+        return response
+      }
+    },
+    resume: {
+      value(): IncomingMessage {
+        resumeCount += 1
+        paused = false
+        flush()
+        return response
+      }
+    },
+    destroy: {
+      value(): IncomingMessage {
+        destroyed = true
+        return response
+      }
+    }
+  })
+  return {
+    response,
+    get held(): readonly Uint8Array[] {
+      return held
+    },
+    get pauseCount(): number {
+      return pauseCount
+    },
+    get resumeCount(): number {
+      return resumeCount
+    },
+    push(chunk: Uint8Array): void {
+      held.push(chunk)
+      flush()
+    }
+  }
+}
+
 /** Creates one inert HTTP/2 stream and optionally publishes response headers from end. */
 function fakeHTTP2Stream(
   state: ResourceState,
@@ -715,6 +831,47 @@ test("Node HTTP/1 body terminals detach every observer and release owners once",
   }
 })
 
+test("Node HTTP/1 pauses the native response body when the Web stream queue is full", async () => {
+  const chunks = [1, 2, 3, 4, 5].map((byte) => Uint8Array.of(byte))
+  const native = backpressuredHTTP1Response()
+  let requestDestroyed = false
+  const response = await executeNodeHTTP1(
+    new Request("http://127.0.0.1/internal/call", { method: "POST" }),
+    new Uint8Array(),
+    applyHTTPDialOptions([]),
+    null,
+    function respond(_request, _headers, _socket, received) {
+      return {
+        get destroyed(): boolean {
+          return requestDestroyed
+        },
+        once(): void {},
+        end(): void {
+          received(native.response)
+        },
+        destroy(): void {
+          requestDestroyed = true
+        }
+      }
+    }
+  )
+  if (response.body === null) throw new Error("streaming response omitted its body")
+  for (const chunk of chunks) native.push(chunk)
+  expect(native.pauseCount).toBe(1)
+  expect(native.resumeCount).toBe(1)
+  expect(native.held.map((chunk) => chunk[0])).toEqual([2, 3, 4, 5])
+  const reader = response.body.getReader()
+  const first = await reader.read()
+  expect(first.done).toBeFalse()
+  expect(Array.from(first.value ?? [])).toEqual([1])
+  expect(native.resumeCount).toBe(2)
+  expect(native.pauseCount).toBe(2)
+  expect(native.held.map((chunk) => chunk[0])).toEqual([3, 4, 5])
+  const second = await reader.read()
+  expect(Array.from(second.value ?? [])).toEqual([2])
+  await reader.cancel()
+})
+
 test("pooled HTTP/1 bodyless terminals retain only healthy connections", async () => {
   for (const terminal of ["end", "error", "aborted", "close"]) {
     const native = fakeStreamingHTTP1Response(204)
@@ -752,13 +909,36 @@ test("pooled HTTP/1 bodyless terminals retain only healthy connections", async (
 
 test("Node owner close joins active and free HTTP/1 agent sockets", async () => {
   const active = agentSocket(true)
-  const free = agentSocket(false)
+  const freeEmitter = new EventEmitter()
+  let freeDestroyed = false
+  let pendingClose: ReturnType<typeof setTimeout> | null = null
+  const observed: string[] = []
+  Object.defineProperties(freeEmitter, {
+    destroyed: {
+      get(): boolean {
+        return freeDestroyed
+      }
+    },
+    destroy: {
+      value(): EventEmitter {
+        if (freeDestroyed) return freeEmitter
+        freeDestroyed = true
+        pendingClose = setTimeout(function emitClose(): void {
+          observed.push("close")
+          freeEmitter.emit("close")
+        }, 0)
+        return freeEmitter
+      }
+    }
+  })
+  const free = freeEmitter as unknown as Socket
   const agent: HTTPAgent = Object.create(null)
   Object.defineProperties(agent, {
     sockets: { value: { active: [active], missing: undefined } },
     freeSockets: { value: { free: [free], missing: undefined } },
     destroy: {
       value(): void {
+        observed.push("destroy")
         active.destroy()
         free.destroy()
       }
@@ -779,10 +959,25 @@ test("Node owner close joins active and free HTTP/1 agent sockets", async () => 
     applyHTTPDialOptions([]),
     runtime
   )
-  const closing = owner.close()
-  expect(owner.close()).toBe(closing)
-  await closing
-  expect(free.destroyed).toBeTrue()
+  try {
+    const closing = owner.close()
+    expect(owner.close()).toBe(closing)
+    closing.then(
+      function joined(): void {
+        observed.push("joined")
+      },
+      function rejected(): void {
+        observed.push("rejected")
+      }
+    )
+    for (let step = 0; step < 20; step += 1) await Promise.resolve()
+    expect(free.destroyed).toBeTrue()
+    expect(observed).toEqual(["destroy"])
+    await closing
+    expect(observed).toEqual(["destroy", "close", "joined"])
+  } finally {
+    if (pendingClose !== null) clearTimeout(pendingClose)
+  }
 })
 
 test("Node owner close rejects a body-read-delayed request before HTTP admission", async () => {

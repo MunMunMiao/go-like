@@ -1,0 +1,14 @@
+{
+  "method": "POST",
+  "path": "/v1/listings",
+  "body": {
+    "listingId": "listing-1",
+    "city": "Shanghai",
+    "priceMinor": 50000000,
+    "bedrooms": 2,
+    "active": true,
+    "revision": 1
+  },
+  "status": 202,
+  "json": { "applied": true, "affectedCities": ["Shanghai"] }
+}

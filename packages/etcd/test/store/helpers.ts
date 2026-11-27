@@ -33,6 +33,7 @@ interface FakeEtcdControl {
 
 interface TransactionCompare {
   readonly target?: unknown
+  readonly result?: unknown
   readonly key?: unknown
   readonly version?: unknown
   readonly mod_revision?: unknown
@@ -168,18 +169,21 @@ export function fakeEtcd(): FakeEtcdControl {
     return Object.freeze(Object.fromEntries(result))
   }
 
-  /** Evaluates one VERSION or MOD transaction comparison. */
+  /** Evaluates one VERSION or MOD comparison, inverting NOT_EQUAL. */
   function compare(value: unknown): boolean {
     const candidate: TransactionCompare = record(value)
     const key = bytes(typeof candidate.key === "string" ? candidate.key : "")
     const current = entries.get(key)
-    if (candidate.target === "VERSION") {
-      return String(current?.version ?? "0") === candidate.version
-    }
-    if (candidate.target === "MOD") {
-      return current?.modRevision === candidate.mod_revision
-    }
-    throw new Error("fake etcd received an unsupported comparison")
+    const equal =
+      candidate.target === "VERSION"
+        ? String(current?.version ?? "0") === candidate.version
+        : candidate.target === "MOD"
+          ? current?.modRevision === candidate.mod_revision
+          : undefined
+    if (equal === undefined) throw new Error("fake etcd received an unsupported comparison")
+    if (candidate.result === "EQUAL") return equal
+    if (candidate.result === "NOT_EQUAL") return !equal
+    throw new Error("fake etcd compare result is unsupported")
   }
 
   /** Executes one put transaction operation after all compares pass. */

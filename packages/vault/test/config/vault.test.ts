@@ -701,20 +701,36 @@ describe("Vault KV v2 polling watcher", () => {
 
   test("stop aborts and drains one non-cooperative active Fetch", async () => {
     const gate = deferred<Response>()
+    const started = deferred<void>()
     const watch = await watcher(
       validOptions(function fetchVault() {
+        started.resolve()
         return gate.promise
       }),
       "1"
     )
+    const order: string[] = []
     const next = watch.next(background())
-    await waitUntil(function requestStarted() {
-      return true
-    }, 10)
-    const stopping = watch.stop(background())
-    await expect(next).rejects.toThrow("has stopped")
-    await expect(stopping).resolves.toBeUndefined()
-    gate.resolve(kvResponse(2, {}))
+    const observed = next.then(
+      function recordNext(): void {
+        order.push("next")
+      },
+      function recordNextRejection(): void {
+        order.push("next")
+      }
+    )
+    await started.promise
+    const stopping = watch.stop(background()).then(function recordStop(): void {
+      order.push("stop")
+    })
+    try {
+      await expect(next).rejects.toThrow("has stopped")
+      await stopping
+      await observed
+      expect(order).toEqual(["next", "stop"])
+    } finally {
+      gate.resolve(kvResponse(2, {}))
+    }
   })
 
   test("keeps Config last-good through outage and publishes after recovery", async () => {

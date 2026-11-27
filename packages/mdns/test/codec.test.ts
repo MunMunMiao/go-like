@@ -11,6 +11,7 @@ import {
   serviceLabel
 } from "../src/registry/canonical"
 import { decodeInstanceTXT, encodeInstanceTXT } from "../src/registry/codec"
+import { decodeDNSPacket, encodeDNSPacket } from "../src/registry/dns"
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -92,6 +93,17 @@ async function rawItems(json: string): Promise<readonly Uint8Array[]> {
     )
   }
   return items
+}
+
+/** Returns one high-byte metadata value that deflate cannot fit in a single DNS TXT item. */
+function wideMetadata(): string {
+  let state = 0x9e3779b9
+  let value = ""
+  for (let index = 0; index < 34; index += 1) {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+    value += String.fromCharCode(0x80 + (state & 0x7f))
+  }
+  return value
 }
 
 describe("canonical mDNS ServiceInstance codec", () => {
@@ -190,6 +202,44 @@ describe("canonical mDNS ServiceInstance codec", () => {
       })
     }
   })
+
+  test("encodes an incompressible instance as multiple TXT chunks that encode and round-trip", async () => {
+    const current = { ...fixture(), metadata: { blob: wideMetadata() } }
+    const items = await encodeInstanceTXT(current, 65_536)
+    const texts = items.map((item) => decoder.decode(item))
+    const countHeader = texts.find((text) => text.startsWith("Go-Like-Chunk-Count="))
+    expect(countHeader).toMatch(/^Go-Like-Chunk-Count=[0-9]{3}$/)
+    const count = Number(countHeader?.slice("Go-Like-Chunk-Count=".length))
+    const chunkValues = texts.flatMap((text) => {
+      const match = /^Go-Like-Chunk-[0-9]{3}=(.*)$/.exec(text)
+      return match?.[1] === undefined ? [] : [match[1]]
+    })
+    expect(count).toBeGreaterThanOrEqual(2)
+    expect(chunkValues).toHaveLength(count)
+    expect(chunkValues.join("").length).toBeGreaterThan(252)
+    expect(items.every((item) => item.byteLength <= 255)).toBe(true)
+    const wire = encodeDNSPacket(
+      {
+        id: 0,
+        response: true,
+        questions: [],
+        answers: [
+          {
+            name: "instance.go-like.",
+            type: "TXT",
+            ttl: 120,
+            flush: true,
+            data: items
+          }
+        ],
+        authorities: [],
+        additionals: []
+      },
+      1_200
+    )
+    expect(decodeDNSPacket(wire, 1_200).answers[0]?.data).toEqual(items)
+    expect(await decodeInstanceTXT(items, 65_536)).toEqual(current)
+  })
 })
 
 test("rejects otherwise valid instance JSON with non-canonical whitespace", async () => {
@@ -198,5 +248,28 @@ test("rejects otherwise valid instance JSON with non-canonical whitespace", asyn
   await expect(decodeInstanceTXT(await rawItems(json), 65_536)).rejects.toMatchObject({
     code: "GO_LIKE_REGISTRY_PROTOCOL",
     cause: expect.objectContaining({ message: "mDNS payload is not canonical JSON" })
+  })
+})
+
+test("rejects non-canonical base64url that decodes to the same instance bytes", async () => {
+  const current = { ...fixture(), metadata: { ...fixture().metadata, pad: "k0" } }
+  const items = await encodeInstanceTXT(current, 65_536)
+  const parts = items.flatMap((item) => {
+    const match = /^Go-Like-Chunk-[0-9]{3}=(.*)$/.exec(decoder.decode(item))
+    return match?.[1] === undefined ? [] : [match[1]]
+  })
+  const encoded = parts.join("")
+  const last = parts.at(-1)
+  if (last === undefined) throw new Error("fixture chunk is missing")
+  expect(encoded.length % 4).toBe(2)
+  expect(encoded.endsWith("A")).toBe(true)
+  const mutated = replace(
+    items,
+    `Go-Like-Chunk-${String(parts.length - 1).padStart(3, "0")}`,
+    `${last.slice(0, -1)}B`
+  )
+  await expect(decodeInstanceTXT(mutated, 65_536)).rejects.toMatchObject({
+    code: "GO_LIKE_REGISTRY_PROTOCOL",
+    cause: expect.objectContaining({ message: "mDNS payload is not canonical base64url" })
   })
 })

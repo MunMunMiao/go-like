@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test"
 
-import { storeConformance } from "../../src/store/testing"
+import { storeConformance, type StoreConformanceLimits } from "../../src/store/testing"
 import type { Store } from "../../src/store/index"
+import type { ConformanceCase } from "../../src/testing/case"
+import {
+  expectEveryOperationBounded,
+  expectSlowOperationAllowed,
+  operationGate,
+  type DelayFirstCall,
+  type OperationGate
+} from "../support/hung-operations"
 import { memoryBackend, memoryLimits, memoryStore } from "./helpers"
 
 interface Faults {
@@ -293,3 +301,88 @@ test("shared conformance bounds stale visibility and aggregates shared cleanup f
   })
   await expect(cleanupOnly.at(-1)?.run()).rejects.toBeInstanceOf(AggregateError)
 })
+
+/** Wraps one valid test Store so the operation chosen by the gate never settles. */
+function gatedStore(base: Store, gate: OperationGate): Store {
+  return {
+    read: (ctx, key) => gate.next() ?? base.read(ctx, key),
+    write: (ctx, input, ...options) => gate.next() ?? base.write(ctx, input, ...options),
+    delete: (ctx, key, ...options) => gate.next() ?? base.delete(ctx, key, ...options),
+    list: (ctx, ...options) => gate.next() ?? base.list(ctx, ...options),
+    string: () => base.string()
+  }
+}
+
+/** Builds a suite factory whose Store operations and resource hooks all count in one gate. */
+function gatedSuite(
+  limits: StoreConformanceLimits
+): (gate: OperationGate, convergenceTimeoutMs: number) => readonly ConformanceCase[] {
+  return (gate, convergenceTimeoutMs) =>
+    storeConformance({
+      limits,
+      createStore: () => gatedStore(memoryStore(undefined, limits), gate),
+      createSharedStores: () => {
+        const backend = memoryBackend()
+        return [
+          gatedStore(memoryStore(backend, limits), gate),
+          gatedStore(memoryStore(backend, limits), gate)
+        ] as const
+      },
+      prepareStore: () => gate.next() ?? Promise.resolve(),
+      releaseStore: () => gate.next() ?? Promise.resolve(),
+      convergenceTimeoutMs
+    })
+}
+
+// TTL stays off here: real-time expiry makes the number of polling reads timing dependent.
+const sharedCasSuite = gatedSuite(memoryLimits(true, false, true))
+for (const { name } of sharedCasSuite(operationGate(0), 1_000)) {
+  test(
+    `a hung operation fails the case with DeadlineExceeded for a shared CAS provider: ${name}`,
+    () => expectEveryOperationBounded(sharedCasSuite, name),
+    3_000
+  )
+}
+
+test(
+  "a hung unsupported CAS option fails the case with DeadlineExceeded instead of a TypeError diagnosis",
+  () =>
+    expectEveryOperationBounded(
+      gatedSuite(memoryLimits(false, false, false)),
+      "compare-and-swap support is explicit for write and delete"
+    ),
+  3_000
+)
+
+test(
+  "a hung write fails the shared writer case with DeadlineExceeded for a provider without CAS",
+  () =>
+    expectEveryOperationBounded(
+      gatedSuite(memoryLimits(false, false, true)),
+      "shared writers observe revisions and honor declared CAS across clients"
+    ),
+  3_000
+)
+
+/** Wraps one valid test Store so its first operation is slow. */
+function slowStore(base: Store, slow: DelayFirstCall): Store {
+  return {
+    read: (ctx, key) => slow(() => base.read(ctx, key)),
+    write: (ctx, input, ...options) => slow(() => base.write(ctx, input, ...options)),
+    delete: (ctx, key, ...options) => slow(() => base.delete(ctx, key, ...options)),
+    list: (ctx, ...options) => slow(() => base.list(ctx, ...options)),
+    string: () => base.string()
+  }
+}
+
+test("a slow operation passes under a larger convergenceTimeoutMs", () =>
+  expectSlowOperationAllowed(
+    (slow, convergenceTimeoutMs) =>
+      storeConformance({
+        limits: memoryLimits(true, false, false),
+        createStore: () =>
+          slowStore(memoryStore(undefined, memoryLimits(true, false, false)), slow),
+        convergenceTimeoutMs
+      }),
+    "missing reads and CRUD return immutable defensive record snapshots"
+  ))

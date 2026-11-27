@@ -1,0 +1,13 @@
+{
+  "method": "POST",
+  "path": "/v1/support/cases/route",
+  "body": { "caseId": "case-demo", "language": "zh", "priority": "urgent" },
+  "status": 201,
+  "json": {
+    "caseId": "case-demo",
+    "language": "zh",
+    "priority": "urgent",
+    "agentEndpoint": "https://zh-senior.example.test/",
+    "agentLevel": "senior"
+  }
+}

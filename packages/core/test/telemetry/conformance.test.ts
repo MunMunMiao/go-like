@@ -58,3 +58,54 @@ test("observability conformance suites pass against the recorder and W3C", async
   expect(recorder.measurements().some((item) => item.descriptor.buckets?.[0] === 0.005)).toBe(true)
   expect(background().err()).toBeNull()
 })
+
+test("publishes the canonical observability conformance inventories", () => {
+  const recorder = newTelemetryRecorder()
+  expect(
+    logHandlerConformance({
+      newHandler: () => recorder.logHandler,
+      async written() {
+        return []
+      }
+    }).map((item) => item.name)
+  ).toEqual([
+    "handle does not throw",
+    "enabled is monotonic",
+    "withAttrs does not mutate the parent",
+    "correlation matches logCorrelation",
+    "exception is not copied into the message",
+    "stop before start keeps previous records"
+  ])
+  expect(
+    tracerProviderConformance({
+      provider: recorder.tracerProvider,
+      async finished() {
+        return []
+      }
+    }).map((item) => item.name)
+  ).toEqual([
+    "local and remote parents and root",
+    "links reach the backend and end is idempotent",
+    "enter calls fn once and clears a detached context",
+    "startSpan identity is preserved",
+    "stop before start keeps finished spans"
+  ])
+  expect(
+    meterProviderConformance({
+      provider: recorder.meterProvider,
+      async collect() {
+        return []
+      }
+    }).map((item) => item.name)
+  ).toEqual([
+    "four kinds keep declared attributes and buckets",
+    "stop before start keeps measurements"
+  ])
+  expect(propagatorConformance(() => newTraceContextPropagator()).map((item) => item.name)).toEqual(
+    [
+      "round trip and fields",
+      "malformed input keeps the context",
+      "inject writes nothing without a span"
+    ]
+  )
+})

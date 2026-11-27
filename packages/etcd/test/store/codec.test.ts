@@ -56,6 +56,8 @@ describe("decimal and base64 codec", () => {
   test("validates exact signed int64 and revision carriers", () => {
     expect(decimal("0", true, "read")).toBe("0")
     expect(decimal("-1", false, "read")).toBe("-1")
+    expect(decimal("-9223372036854775808", false, "read")).toBe("-9223372036854775808")
+    expect(decimal("9223372036854775807", false, "read")).toBe("9223372036854775807")
     expect(revisionDecimal("1", false, "read")).toBe("1")
     expect(compareRevision("9223372036854775807")).toBe("9223372036854775807")
     for (const value of [1, "01", "-0", "0", "9223372036854775808", "-9223372036854775809"]) {
@@ -109,6 +111,40 @@ describe("record codec", () => {
         null
       )
     ).toThrow(RangeError)
+  })
+
+  test("accepts a Store key of exactly 1024 UTF-8 bytes", () => {
+    const key = "a".repeat(1_024)
+    expect(storeKey(key, false)).toBe(key)
+  })
+
+  test("accepts a Store value of exactly 524288 bytes", () => {
+    const value = new Uint8Array(524_288)
+    value[0] = 7
+    value[524_287] = 9
+    const encoded = encodeRecordPayload({ key: "k", value, metadata: {} }, "op", null)
+    const parsed = JSON.parse(encoded) as { value: string }
+    const bytes = decodeBase64(parsed.value, 524_288, "read")
+    expect(bytes.byteLength).toBe(524_288)
+    expect(bytes[0]).toBe(7)
+    expect(bytes[524_287]).toBe(9)
+  })
+
+  test("accepts an encoded Store record of exactly 786432 bytes", () => {
+    const probe = encodeRecordPayload(
+      { key: "k", value: new Uint8Array(), metadata: { pad: "" } },
+      "op",
+      null
+    )
+    const room = 786_432 - new TextEncoder().encode(probe).byteLength
+    expect(room).toBeGreaterThan(0)
+    const payload = encodeRecordPayload(
+      { key: "k", value: new Uint8Array(), metadata: { pad: "x".repeat(room) } },
+      "op",
+      null
+    )
+    expect(new TextEncoder().encode(payload).byteLength).toBe(786_432)
+    expect(JSON.parse(payload)).toMatchObject({ metadata: { pad: "x".repeat(room) } })
   })
 
   test("decodes persistent and lease-backed rows defensively", () => {

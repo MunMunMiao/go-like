@@ -864,6 +864,7 @@ test("caller cancellation during pending stream setup settles one ordered feedba
   const pending = Promise.withResolvers<StreamResponse>()
   const feedbackFailure = new Error("pending setup cancellation feedback failed")
   const outcomes: SelectionOutcome[] = []
+  const feedbackContexts: Context[] = []
   let feedbackCalls = 0
   const selector: Selector = {
     select(_ctx, instances) {
@@ -872,8 +873,9 @@ test("caller cancellation during pending stream setup settles one ordered feedba
       if (instance === undefined || url === undefined) throw new Error("expected address")
       return [
         { instance, url },
-        (_feedbackCtx, outcome) => {
+        (feedbackCtx, outcome) => {
           feedbackCalls += 1
+          feedbackContexts.push(feedbackCtx)
           outcomes.push(outcome)
           throw feedbackFailure
         }
@@ -920,6 +922,10 @@ test("caller cancellation during pending stream setup settles one ordered feedba
   expect(feedbackCalls).toBe(1)
   expect(outcomes).toHaveLength(1)
   expect(outcomes[0]?.error).toBe(canceled)
+  const feedbackContext = feedbackContexts[0]
+  if (feedbackContext === undefined) throw new Error("canceled selection did not publish feedback")
+  expect(feedbackContext.err()).toBeNull()
+  expect(feedbackContext.done()).toBeNull()
   expect(result.error).toBeInstanceOf(AggregateError)
   expect((result.error as AggregateError).errors).toEqual([canceled, feedbackFailure])
   await client.close(background())
@@ -1103,6 +1109,42 @@ test("an already canceled unary call cannot select or create an owner", async ()
   expect(created).toEqual([])
   expect(upstreamCalls).toBe(0)
   await client.close(background())
+})
+
+test("canceling a carried Context during an in-flight unary call aborts the upstream signal and rejects with canceled", async () => {
+  const [ctx, cancel] = withCancelCause(background())
+  const entered = Promise.withResolvers<AbortSignal>()
+  const release = Promise.withResolvers<void>()
+  const client = newClientForTest(
+    runtime(
+      asTransport(async (_method, signal) => {
+        if (!(signal instanceof AbortSignal)) throw new TypeError("expected upstream signal")
+        entered.resolve(signal)
+        await release.promise
+        if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : canceled
+        return unaryReply("completed")
+      })
+    ),
+    withEndpoint("https://rpc.example.test")
+  )
+  const pending = client.unary(
+    unaryMethod,
+    undefined,
+    undefined,
+    undefined,
+    { id: "one" },
+    callOptions(ctx).contextValues
+  )
+  try {
+    const upstream = await entered.promise
+    cancel(canceled)
+    release.resolve()
+    await expect(pending).rejects.toBe(canceled)
+    expect(upstream.aborted).toBe(true)
+  } finally {
+    release.resolve()
+    await client.close(background())
+  }
 })
 
 test("idempotent close aborts every owner, rejects future calls, and closes Discovery once", async () => {
@@ -2228,6 +2270,102 @@ test("reentrant owner close during abort subscription prevents stream admission"
     expect(calls).toBe(0)
   } finally {
     AbortSignal.prototype.addEventListener = add
+    await client.close(background())
+  }
+})
+
+const callBoundTimeoutMs = 60_000
+
+test("a settled unary call clears its timeout timer and detaches the caller abort listener", async () => {
+  const live = new Set<unknown>()
+  const realSet = globalThis.setTimeout
+  const realClear = globalThis.clearTimeout
+  globalThis.setTimeout = function trackedSetTimeout(
+    ...args: Parameters<typeof setTimeout>
+  ): ReturnType<typeof setTimeout> {
+    const ms = args[1]
+    if (ms !== callBoundTimeoutMs) return Reflect.apply(realSet, globalThis, args)
+    const handler = args[0]
+    const timer = realSet(function trackedFire(): void {
+      live.delete(timer)
+      if (typeof handler === "function") handler()
+    }, ms)
+    live.add(timer)
+    return timer
+  } as typeof setTimeout
+  globalThis.clearTimeout = function trackedClearTimeout(
+    timer?: Parameters<typeof clearTimeout>[0]
+  ): void {
+    live.delete(timer)
+    realClear(timer)
+  } as typeof clearTimeout
+
+  let rejectUpstream = false
+  const seen = { live: -1, adds: -1, removes: -1, timeout: undefined as unknown }
+  let abortAdds = 0
+  let abortRemoves = 0
+  const client = newClientForTest(
+    runtime(
+      asTransport(async (_method, _signal, timeoutMs) => {
+        seen.live = live.size
+        seen.adds = abortAdds
+        seen.removes = abortRemoves
+        seen.timeout = timeoutMs
+        if (rejectUpstream) throw new Error("upstream failed")
+        return unaryReply("ready")
+      })
+    ),
+    withEndpoint("https://rpc.example.test")
+  )
+  try {
+    for (const fail of [false, true]) {
+      rejectUpstream = fail
+      seen.live = -1
+      seen.adds = -1
+      seen.removes = -1
+      seen.timeout = undefined
+      abortAdds = 0
+      abortRemoves = 0
+      const controller = new AbortController()
+      const signal = controller.signal
+      const add = signal.addEventListener
+      const remove = signal.removeEventListener
+      signal.addEventListener = function (
+        this: AbortSignal,
+        ...args: Parameters<AbortSignal["addEventListener"]>
+      ): void {
+        if (args[0] === "abort") abortAdds += 1
+        Reflect.apply(add, signal, args)
+      }
+      signal.removeEventListener = function (
+        this: AbortSignal,
+        ...args: Parameters<AbortSignal["removeEventListener"]>
+      ): void {
+        if (args[0] === "abort") abortRemoves += 1
+        Reflect.apply(remove, signal, args)
+      }
+      try {
+        const pending = client.unary(unaryMethod, signal, callBoundTimeoutMs, undefined, {
+          id: "ready"
+        })
+        if (fail) await expect(pending).rejects.toThrow("upstream failed")
+        else expect((await pending).message.id).toBe("ready")
+        expect(seen.timeout).toBe(callBoundTimeoutMs)
+        expect(seen.live).toBe(1)
+        expect(seen.adds).toBe(1)
+        expect(seen.removes).toBe(0)
+        expect(live.size).toBe(0)
+        expect(abortAdds).toBe(1)
+        expect(abortRemoves).toBe(1)
+      } finally {
+        signal.addEventListener = add
+        signal.removeEventListener = remove
+      }
+    }
+  } finally {
+    globalThis.setTimeout = realSet
+    globalThis.clearTimeout = realClear
+    for (const timer of live) realClear(timer as Parameters<typeof clearTimeout>[0])
     await client.close(background())
   }
 })

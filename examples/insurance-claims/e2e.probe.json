@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/v1/claims",
+  "body": {
+    "claimId": "claim-1",
+    "policyId": "policy-1",
+    "incidentAt": 1784736000000,
+    "lossCents": 50000
+  },
+  "status": 201,
+  "json": {
+    "status": "approved",
+    "payableCents": 40000,
+    "remainingCoverageCents": 960000
+  }
+}

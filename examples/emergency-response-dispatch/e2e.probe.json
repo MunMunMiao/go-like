@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "path": "/v1/emergency-dispatches",
+  "body": {
+    "incidentId": "incident-demo",
+    "service": "medical",
+    "zone": "north",
+    "priority": "critical",
+    "reportedAt": { "$now": -10000 },
+    "dispatchBy": { "$now": 60000 }
+  },
+  "status": 201,
+  "json": {
+    "incidentId": "incident-demo",
+    "priority": "critical",
+    "responderId": "medical-north-demo",
+    "endpoint": "https://medical-north.example.test/dispatch",
+    "status": "assigned"
+  }
+}

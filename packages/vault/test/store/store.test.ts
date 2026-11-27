@@ -142,6 +142,34 @@ describe("Vault Store list snapshots", () => {
     }
     await expect(store.list(background(), limit(1))).rejects.toMatchObject({ reason: "capacity" })
   })
+
+  test("reclaims expired abandoned snapshots before accepting another full set of cursors", async () => {
+    const backend = fakeVault()
+    const store = openStore({
+      fetch: backend.fetch,
+      address: "http://vault.test",
+      mount: "secret",
+      cursorTtlMs: 50
+    })
+    await store.write(background(), input("a"))
+    await store.write(background(), input("b"))
+    const expired = await store.list(background(), limit(1))
+    expect(expired.cursor).not.toBeNull()
+    await Bun.sleep(100)
+    await expect(store.list(background(), cursor(expired.cursor!))).rejects.toMatchObject({
+      reason: "expired-cursor"
+    })
+    const abandoned = await store.list(background(), limit(1))
+    expect(abandoned.cursor).not.toBeNull()
+    await Bun.sleep(100)
+    for (let index = 0; index < 64; index += 1) {
+      expect((await store.list(background(), limit(1))).cursor).not.toBeNull()
+    }
+    await expect(store.list(background(), cursor(abandoned.cursor!))).rejects.toMatchObject({
+      code: "GO_LIKE_VAULT_STORE_SNAPSHOT",
+      reason: "invalid-cursor"
+    })
+  })
 })
 
 describe("Vault Store mutation certainty", () => {
@@ -167,6 +195,23 @@ describe("Vault Store mutation certainty", () => {
       backend.setFailure(mode)
       expect(await store.delete(background(), mode)).toBeTrue()
     }
+  })
+
+  test("rejects a lost write when readback carries another writer's marker", async () => {
+    const backend = fakeVault()
+    const store = openStore({
+      fetch: backend.fetch,
+      address: "http://vault.test",
+      mount: "secret"
+    })
+    backend.setFailure("write-lost-after-foreign")
+    await expect(store.write(background(), input("race"))).rejects.toMatchObject({
+      code: "GO_LIKE_VAULT_STORE_UNCERTAIN",
+      operation: "write"
+    })
+    const foreign = await store.read(background(), "race")
+    expect(foreign?.value).toEqual(Uint8Array.of(9))
+    expect(foreign?.revision).toBe("2")
   })
 
   test("fails closed when mutation readback cannot prove an outcome", async () => {

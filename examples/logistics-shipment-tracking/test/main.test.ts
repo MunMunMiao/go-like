@@ -36,6 +36,39 @@ describe("logistics shipment tracking", () => {
     expect(repository.current(background(), "shipment-1")?.status).toBe("inTransit")
   })
 
+  test("does not regress the snapshot when a later stage arrives with an earlier time", () => {
+    const repository = newMemoryShipmentTrackingRepository()
+    const track = newTrackShipment(repository)
+    track(background(), {
+      eventId: "event-1",
+      shipmentId: "shipment-1",
+      status: "created",
+      occurredAt: 1_000
+    })
+    track(background(), {
+      eventId: "event-2",
+      shipmentId: "shipment-1",
+      status: "inTransit",
+      occurredAt: 3_000
+    })
+    const stale = track(background(), {
+      eventId: "event-3",
+      shipmentId: "shipment-1",
+      status: "outForDelivery",
+      occurredAt: 2_000
+    })
+    const current = {
+      shipmentId: "shipment-1",
+      status: "inTransit",
+      lastEventId: "event-2",
+      occurredAt: 3_000
+    } as const
+
+    expect(stale.disposition).toBe("stale")
+    expect(stale.shipment).toEqual(current)
+    expect(repository.current(background(), "shipment-1")).toEqual(current)
+  })
+
   test("deduplicates identical events and rejects conflicting event ids", () => {
     const repository = newMemoryShipmentTrackingRepository()
     const track = newTrackShipment(repository)

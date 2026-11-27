@@ -30,7 +30,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-`bun run verify` exécute `test:protobuf`, `fmt:check`, `lint:check`, `typecheck`, `build` et `test:unit:coverage` dans cet ordre. L'étape de couverture exécute chaque script de couverture de la racine et du workspace et se termine par `coverage:verify`. `examples/payments-ledger` est l'exception du périmètre unitaire dont le script de couverture exécute aussi son scénario PostgreSQL et NATS, et a donc besoin de Docker.
+`bun run verify` exécute `test:protobuf`, `fmt:check`, `lint:check`, `typecheck`, `build`, `release:check` et `test:unit:coverage` dans cet ordre. L'étape de couverture exécute chaque script de couverture de la racine et du workspace et se termine par `coverage:verify`. `examples/payments-ledger` est l'exception du périmètre unitaire dont le script de couverture exécute aussi son scénario PostgreSQL et NATS, et a donc besoin de Docker.
 
 `fmt` répare le formatage. `lint` applique les correctifs Oxlint sûrs, formate le résultat et ne réussit qu'avec zéro avertissement :
 
@@ -47,6 +47,7 @@ bun run fmt:check
 bun run lint:check
 bun run typecheck
 bun run build
+bun run release:check
 bun run test:unit
 bun run test:unit:coverage
 bun run test:parallel

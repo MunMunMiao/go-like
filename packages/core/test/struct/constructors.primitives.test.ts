@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { encodeValue } from "../../src/struct/encode"
-import { struct } from "../../src/struct/index"
+import { decodeJson, struct } from "../../src/struct/index"
 import { StructError } from "../../src/struct/errors"
 import { parseStructTuple as parse } from "../../src/struct/introspection"
 import type { RuntimeStruct } from "../../src/struct/types"
@@ -8,6 +8,35 @@ import type { RuntimeStruct } from "../../src/struct/types"
 function encode(struct: unknown, value: unknown): unknown {
   return encodeValue(struct as RuntimeStruct, value)
 }
+
+describe("constructors.ts number primitive", () => {
+  test("number rejects NaN with an invalid_type issue", () => {
+    const [error, value] = struct.parse(struct.number(), NaN)
+
+    expect(error).toBeInstanceOf(StructError)
+    expect(value).toBeUndefined()
+    expect(error?.issues[0]?.code).toBe("invalid_type")
+    expect(error?.issues[0]?.expected).toBe("number")
+    expect(Object.is(error?.issues[0]?.received, NaN)).toBe(true)
+    expect(error?.message).toBe("Expected number at <root>, received NaN")
+  })
+
+  test("decodeJson rejects NaN for a number struct", () => {
+    let thrown: unknown
+    try {
+      decodeJson(struct.number(), NaN)
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(StructError)
+    const error = thrown as StructError
+    expect(error.issues[0]?.code).toBe("invalid_type")
+    expect(error.issues[0]?.expected).toBe("number")
+    expect(Object.is(error.issues[0]?.received, NaN)).toBe(true)
+    expect(error.message).toBe("Expected number at <root>, received NaN")
+  })
+})
 
 describe("constructors.ts bigint and date primitives", () => {
   test("bigint accepts BigInt and string wire form, rejects number", () => {

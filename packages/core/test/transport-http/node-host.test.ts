@@ -1,4 +1,5 @@
 import {
+  Agent,
   createServer,
   request as nodeRequest,
   type IncomingMessage,
@@ -1276,6 +1277,133 @@ describe("Node HTTP host", () => {
     }
   })
 
+  test("reuses one keep-alive connection after canceling an unread request body", async () => {
+    const paused = deferred<void>()
+    const canceledBody = deferred<void>()
+    const drained = deferred<void>()
+    const peers: string[] = []
+    const host = newNodeHTTPHostWithFactory(function factory(listener): Server {
+      return createServer(function capture(request, response): void {
+        if (request.url === "/cancel") {
+          const pause = request.pause.bind(request)
+          Reflect.set(request, "pause", function recordBackpressure(): IncomingMessage {
+            paused.resolve(undefined)
+            return pause()
+          })
+          request.once("end", function bodyDrained(): void {
+            drained.resolve(undefined)
+          })
+        }
+        listener(request, response)
+      })
+    })
+    const agent = new Agent(Object.freeze({ keepAlive: true, maxSockets: 1 }))
+    let handle: HTTPHostHandle | null = null
+    try {
+      handle = await host.bind(background(), "127.0.0.1:0", listenOptions)
+      const served = handle.serve(background(), async function dispatch(input): Promise<Response> {
+        peers.push(input.remoteAddress)
+        if (new URL(input.request.url).pathname !== "/cancel") return new Response("next")
+        const body = input.request.body
+        if (body === null) throw new Error("request body was missing")
+        await paused.promise
+        await body.cancel()
+        canceledBody.resolve(undefined)
+        return new Response(null, Object.freeze({ status: 204 }))
+      })
+      await served.ready()
+      const address = handle.address()
+      const separator = address.lastIndexOf(":")
+      const hostname = address.slice(0, separator)
+      const port = Number(address.slice(separator + 1))
+      const first = new Uint8Array(64 * 1024)
+      const rest = new Uint8Array(64 * 1024)
+      const headers = Object.freeze({
+        connection: "keep-alive",
+        "content-length": String(first.byteLength + rest.byteLength)
+      })
+      const canceled = new Promise<number>(function send(resolve, reject): void {
+        let settled = false
+        /** Rejects the upload response at most once. */
+        function failed(error: Error): void {
+          if (settled) return
+          settled = true
+          reject(error)
+        }
+        const request = nodeRequest(
+          Object.freeze({
+            hostname,
+            port,
+            path: "/cancel",
+            method: "POST",
+            agent,
+            headers
+          }),
+          function responseReceived(response): void {
+            const status = response.statusCode ?? 0
+            response.once("error", failed)
+            response.once("aborted", function aborted(): void {
+              failed(new Error("canceled upload response aborted"))
+            })
+            response.once("end", function ended(): void {
+              if (settled) return
+              settled = true
+              resolve(status)
+            })
+            response.resume()
+          }
+        )
+        request.once("error", failed)
+        request.write(first)
+        void canceledBody.promise.then(function finishBody(): void {
+          request.end(rest)
+        })
+      })
+      expect(await bounded(canceled, "canceled upload response")).toBe(204)
+      await bounded(drained.promise, "canceled request body drained")
+      const next = new Promise<number>(function send(resolve, reject): void {
+        let settled = false
+        /** Rejects the follow-up response at most once. */
+        function failed(error: Error): void {
+          if (settled) return
+          settled = true
+          reject(error)
+        }
+        const request = nodeRequest(
+          Object.freeze({
+            hostname,
+            port,
+            path: "/next",
+            method: "GET",
+            agent,
+            headers: Object.freeze({ connection: "keep-alive" })
+          }),
+          function responseReceived(response): void {
+            const status = response.statusCode ?? 0
+            response.once("error", failed)
+            response.once("end", function ended(): void {
+              if (settled) return
+              settled = true
+              resolve(status)
+            })
+            response.resume()
+          }
+        )
+        request.once("error", failed)
+        request.end()
+      })
+      expect(await bounded(next, "reused keep-alive request")).toBe(200)
+      expect(peers).toHaveLength(2)
+      const firstPeer = peers[0] ?? ""
+      const secondPeer = peers[1] ?? ""
+      expect(firstPeer).toContain(":")
+      expect(secondPeer).toBe(firstPeer)
+    } finally {
+      agent.destroy()
+      await cleanup(handle)
+    }
+  })
+
   test("owns post-cancel native request errors until input terminal", async () => {
     const nativeRequest = deferred<IncomingMessage>()
     const nativeClosed = deferred<void>()
@@ -1349,12 +1477,13 @@ describe("Node HTTP host", () => {
           const response = await fetch(url(handle.address()))
           expect(await response.text()).toBe("backpressure")
         } else {
-          try {
-            const response = await fetch(url(handle.address()))
-            await response.arrayBuffer()
-          } catch (error) {
-            expect(error).toBeInstanceOf(Error)
-          }
+          // Peer close or a native response error during backpressure must not
+          // finish the response. A catch-only assertion stays green when fetch resolves.
+          await expect(
+            fetch(url(handle.address())).then(function readBody(response) {
+              return response.arrayBuffer()
+            })
+          ).rejects.toBeInstanceOf(Error)
         }
       } finally {
         await cleanup(handle)
@@ -1392,6 +1521,61 @@ describe("Node HTTP host", () => {
       expect(await response.text()).toBe("drained")
       await joined
       await handle.done()
+      handle = null
+    } finally {
+      release.resolve(undefined)
+      await cleanup(handle)
+    }
+  })
+
+  test("keeps the host terminal pending after the peer disconnects until the active handler returns", async () => {
+    const native: { current: Server | null } = { current: null }
+    const host = newNodeHTTPHostWithFactory(function factory(listener: RequestListener): Server {
+      const created = createServer(listener)
+      native.current = created
+      return created
+    })
+    let handle: HTTPHostHandle | null = null
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const nativeClosed = deferred<void>()
+    let handlerReturned = false
+    try {
+      handle = await host.bind(background(), "127.0.0.1:0", listenOptions)
+      const server = native.current
+      if (server === null) throw new Error("native server was not created")
+      const served = handle.serve(background(), async function dispatch(): Promise<Response> {
+        entered.resolve(undefined)
+        await release.promise
+        handlerReturned = true
+        return new Response("finished")
+      })
+      await served.ready()
+      const abandoned = abandonPost(handle.address(), entered.promise)
+      await entered.promise
+      await abandoned
+      server.once("close", function peerClosed(): void {
+        nativeClosed.resolve(undefined)
+      })
+      const closing = handle.close(background())
+      const done = handle.done()
+      await new Promise<void>(function waitForNativeClose(resolve, reject): void {
+        const timer = setTimeout(function timedOut(): void {
+          reject(new Error("peer disconnect did not close the native listener"))
+        }, 5_000)
+        void nativeClosed.promise.then(function closed(): void {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+      expect(handlerReturned).toBeFalse()
+      expect(await remainsPending(closing)).toBeTrue()
+      expect(await remainsPending(done)).toBeTrue()
+      release.resolve(undefined)
+      await closing
+      await done
+      await served.done()
+      expect(handlerReturned).toBeTrue()
       handle = null
     } finally {
       release.resolve(undefined)

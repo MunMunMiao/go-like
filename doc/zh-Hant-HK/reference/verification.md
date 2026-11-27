@@ -30,7 +30,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-`bun run verify` 按次序行 `test:protobuf`、`fmt:check`、`lint:check`、`typecheck`、`build` 同 `test:unit:coverage`。Coverage 階段行每個根同 workspace coverage script，並以 `coverage:verify` 結束。`examples/payments-ledger` 係單元範圍例外，佢嘅 coverage script 亦行 PostgreSQL 同 NATS 場景，因此需要 Docker。
+`bun run verify` 按次序行 `test:protobuf`、`fmt:check`、`lint:check`、`typecheck`、`build`、`release:check` 同 `test:unit:coverage`。Coverage 階段行每個根同 workspace coverage script，並以 `coverage:verify` 結束。`examples/payments-ledger` 係單元範圍例外，佢嘅 coverage script 亦行 PostgreSQL 同 NATS 場景，因此需要 Docker。
 
 `fmt` 修復格式。`lint` 套用安全嘅 Oxlint 修正、格式化結果，而且只有零 warning 先成功：
 
@@ -47,6 +47,7 @@ bun run fmt:check
 bun run lint:check
 bun run typecheck
 bun run build
+bun run release:check
 bun run test:unit
 bun run test:unit:coverage
 bun run test:parallel

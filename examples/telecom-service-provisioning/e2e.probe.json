@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/v1/telecom-services",
+  "body": {
+    "orderId": "order-1",
+    "subscriberId": "subscriber-1",
+    "simId": "sim-1",
+    "plan": "mobile-premium"
+  },
+  "status": 201,
+  "json": {
+    "plan": "mobile-premium",
+    "monthlyFeeMinor": 5900,
+    "status": "active"
+  }
+}

@@ -285,3 +285,30 @@ test("keeps startup cancellation authoritative when connection destruction fails
   await expect(cache.start(background())).rejects.toMatchObject({ state: "failed" })
   await cache.stop(background())
 })
+
+test("Redis Cache forwards each caller abort signal and prefers cancellation over a command failure", async () => {
+  const state = fakeRedisState()
+  const gate = Promise.withResolvers<string | null>()
+  state.pendingGet = gate.promise
+  const cache = createRedisCache({ url: "redis://127.0.0.1" }, fakeRedisFactory(state))
+  const started = await start(cache)
+  const canceled = new Error("caller canceled")
+  const [ctx, cancel] = withCancelCause(background())
+  const read = cache.get(ctx, "key")
+  await Promise.resolve()
+  expect(state.signals.at(-1)).toBe(ctx.done())
+  cancel(canceled)
+  gate.reject(new Error("read failed after cancel"))
+  await expect(read).rejects.toBe(canceled)
+
+  const [putContext] = withCancelCause(background())
+  await cache.put(putContext, "key", new Uint8Array([1]))
+  expect(state.signals.at(-1)).toBe(putContext.done())
+
+  const [deleteContext] = withCancelCause(background())
+  await cache.delete(deleteContext, "key")
+  expect(state.signals.at(-1)).toBe(deleteContext.done())
+
+  await cache.stop(background())
+  await started.admission
+})

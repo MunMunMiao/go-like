@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "path": "/v1/maintenance-signals",
+  "body": {
+    "signalId": "demo-1",
+    "machineId": "press-7",
+    "kind": "fault",
+    "faultCode": "overheat",
+    "occurredAt": 1000
+  },
+  "status": 200,
+  "json": {
+    "signalId": "demo-1",
+    "machineId": "press-7",
+    "activeWorkOrderId": "wo-press-7-1",
+    "created": true
+  }
+}

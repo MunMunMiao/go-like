@@ -1977,6 +1977,37 @@ describe("unary Client", () => {
     expect(Object.isFrozen(client)).toBe(true)
   })
 
+  test("copies a caller Headers instance before discovery so later mutation cannot change the exchange", async () => {
+    const headers = new Headers({ "x-a": "1" })
+    const subject = harness({
+      onDiscover() {
+        headers.set("x-b", "late")
+      }
+    })
+    const client = newClient(
+      withEndpoint("discovery:///orders"),
+      withDiscovery(subject.discovery),
+      withSelector(subject.selector),
+      withTransport(subject.transport)
+    )
+
+    await client.call(background(), {
+      service: "orders",
+      endpoint: "Get",
+      headers,
+      body: new Uint8Array()
+    })
+    headers.set("x-c", "after")
+    await client.close(background())
+
+    expect(headers.get("x-b")).toBe("late")
+    expect(headers.get("x-c")).toBe("after")
+    expect(subject.sent).toHaveLength(1)
+    const outbound = subject.sent[0]
+    if (outbound === undefined) throw new Error("Client did not send its outbound Request")
+    expect(outbound.headers).toEqual({ "x-a": "1" })
+  })
+
   test("captures structural dependency methods and their receivers at construction", async () => {
     const subject = harness()
     const client = newClient(
@@ -3480,6 +3511,27 @@ describe("unary Client", () => {
     expect(probe.owners).toHaveLength(3)
     await client.close(background())
     expect(probe.owners.map((owner) => owner.closes)).toEqual([1, 1, 1])
+  })
+
+  test("reuses one pooled owner across an idle gap when poolTtl is zero", async () => {
+    const probe = poolProbe()
+    const client = newClient(
+      withTransport(probe.transport),
+      withEndpoint("memory://orders"),
+      poolTtl(0)
+    )
+
+    await bodyBytes(await client.call(background(), poolRequest))
+    await Bun.sleep(20)
+    expect(probe.owners.map((owner) => owner.closes)).toEqual([0])
+
+    await bodyBytes(await client.call(background(), poolRequest))
+    expect(probe.owners).toHaveLength(1)
+    expect(probe.owners.map((owner) => owner.fetches)).toEqual([2])
+    expect(probe.owners.map((owner) => owner.closes)).toEqual([0])
+
+    await client.close(background())
+    expect(probe.owners.map((owner) => owner.closes)).toEqual([1])
   })
 
   test("keeps exactly one pending expiry timer per idle owner", async () => {
@@ -5832,6 +5884,39 @@ describe("unary Client", () => {
       "global:before",
       "global:after"
     ])
+  })
+
+  test("selects the longest matching operation middleware when a shorter prefix is registered later", async () => {
+    const subject = harness()
+    const events: string[] = []
+    /** Creates one observable middleware layer. */
+    function layer(name: string): ClientMiddleware {
+      return (next) =>
+        async (ctx, request, ...options) => {
+          events.push(`${name}:before`)
+          const response = await next(ctx, request, ...options)
+          events.push(`${name}:after`)
+          return response
+        }
+    }
+    const client = newClient(
+      withEndpoint("discovery:///orders"),
+      withDiscovery(subject.discovery),
+      withSelector(subject.selector),
+      withTransport(subject.transport),
+      use("orders/C*", layer("orders-c")),
+      use("orders/*", layer("orders"))
+    )
+
+    await client.call(background(), {
+      service: "orders",
+      endpoint: "Create",
+      headers: {},
+      body: new Uint8Array()
+    })
+    await client.close(background())
+
+    expect(events).toEqual(["orders-c:before", "orders-c:after"])
   })
 
   test("validates operation middleware selectors and snapshots", () => {

@@ -58,11 +58,12 @@ import {
   LogEvent,
   LogField,
   MetricName,
-  SemconvValue
+  SemconvValue,
+  SpanEvent
 } from "../../src/telemetry/semconv"
 import { newTelemetryRecorder } from "../../src/testing/index"
 import { inSpan, newTraceContextPropagator } from "../../src/trace/index"
-import type { LogHandler } from "../../src/log/index"
+import type { LogHandler, LogRecord } from "../../src/log/index"
 import type { MeterProvider } from "../../src/metric/index"
 import type { TracerProvider } from "../../src/trace/index"
 
@@ -297,11 +298,68 @@ test("units, outcomes, metrics, logs, and propagation", async () => {
   )
 
   const http = beginCoreUnit(ctx, { kind: "http.server", method: "POST", scheme: "https" })
+  const started = recorder.spans().at(-1)
   const identity = spanFromContext(http.ctx)
-  expect(identity).toBe(recorder.spans().at(-1)?.context ? identity : identity)
+  expect(started).toMatchObject({
+    name: "POST",
+    kind: "server",
+    root: true,
+    ended: false,
+    status: "unset"
+  })
+  if (started === undefined) throw new Error("http server unit did not record a span")
+  expect(identity.spanContext()).toEqual(started.context)
   expect(identity.isRecording()).toBe(true)
   http.end()
+  expect(identity.isRecording()).toBe(false)
+  expect(recorder.spans().at(-1)).toMatchObject({
+    name: "POST",
+    root: true,
+    ended: true,
+    status: "unset"
+  })
+  const httpSpanId = started.context.spanId
+  const duration = recorder.measurements().filter((item) => {
+    return (
+      item.descriptor.name === MetricName.httpServerRequestDuration &&
+      item.spanContext?.spanId === httpSpanId
+    )
+  })
+  expect(duration).toHaveLength(1)
+  expect(Number.isFinite(duration[0]?.value)).toBe(true)
+  expect(duration[0]?.value).toBeGreaterThanOrEqual(0)
+  expect(duration[0]?.attributes[AttributeKey.httpRequestMethod]).toBe("POST")
+  expect(duration[0]?.attributes[AttributeKey.urlScheme]).toBe("https")
+  const active = recorder
+    .measurements()
+    .filter((item) => {
+      return (
+        item.descriptor.name === MetricName.httpServerActiveRequests &&
+        item.spanContext?.spanId === httpSpanId
+      )
+    })
+    .map((item) => item.value)
+  expect(active).toEqual([1, -1])
   http.end()
+  expect(
+    recorder.measurements().filter((item) => {
+      return (
+        item.descriptor.name === MetricName.httpServerRequestDuration &&
+        item.spanContext?.spanId === httpSpanId
+      )
+    })
+  ).toHaveLength(1)
+  expect(active).toEqual(
+    recorder
+      .measurements()
+      .filter((item) => {
+        return (
+          item.descriptor.name === MetricName.httpServerActiveRequests &&
+          item.spanContext?.spanId === httpSpanId
+        )
+      })
+      .map((item) => item.value)
+  )
 
   const inert = beginCoreUnit(background(), { kind: "app.start" })
   expect(inert.run((value) => value)).toBe(background())
@@ -515,6 +573,52 @@ test("units, outcomes, metrics, logs, and propagation", async () => {
   injectRecord(withTelemetry(background(), throwingPropagator), { traceparent: "stale" })
 })
 
+test("recordEvent records a rate limit rejection as a span event, counter, and debug log", () => {
+  const recorder = newTelemetryRecorder()
+  const ctx = withTelemetry(background(), recorder.telemetry)
+  const scope = beginCoreUnit(ctx, {
+    kind: "rpc.server",
+    system: "go_like",
+    method: "Charge",
+    stream: false
+  })
+  recordEvent(scope.ctx, { kind: "rate_limit.rejected" })
+  scope.end()
+
+  const span = recorder.spans().find((item) => item.name === "Charge")
+  expect(span?.events).toEqual([{ name: SpanEvent.rateLimited, attributes: {} }])
+
+  const rejections = recorder
+    .measurements()
+    .filter((item) => item.descriptor.name === MetricName.rateLimitRejections)
+  expect(rejections).toHaveLength(1)
+  expect(rejections[0]?.descriptor.kind).toBe("counter")
+  expect(rejections[0]?.descriptor.unit).toBe("{rejection}")
+  expect(rejections[0]?.value).toBe(1)
+  expect(rejections[0]?.attributes).toEqual({ [AttributeKey.operation]: "Charge" })
+
+  const rejected = recorder
+    .logs()
+    .filter((item) => item.record.event === LogEvent.rateLimitRejected)
+  expect(rejected).toHaveLength(1)
+  expect(rejected[0]?.record.level).toBe("debug")
+  expect(rejected[0]?.record.message).toBe("rate limit rejected")
+  expect(rejected[0]?.record.attrs[AttributeKey.operation]).toBe("Charge")
+})
+
+test("inSpan ends the child span after the function resolves", async () => {
+  const recorder = newTelemetryRecorder()
+  const value = await inSpan(
+    withTelemetry(background(), recorder.telemetry),
+    "child",
+    async () => 1
+  )
+  expect(value).toBe(1)
+  expect(recorder.spans()).toEqual([
+    expect.objectContaining({ name: "child", ended: true, status: "unset" })
+  ])
+})
+
 test("resource servers and residents", async () => {
   const closed: string[] = []
   const server = newResourceServer({
@@ -539,6 +643,7 @@ test("resource servers and residents", async () => {
   })
   await expect(failed.start(background())).rejects.toThrow("resource server open failed")
   await failed.stop(background())
+  expect(closed).not.toContain("should-not")
   const idle = newResourceServer({
     async close() {
       closed.push("idle")
@@ -632,6 +737,155 @@ test("resource servers and residents", async () => {
   })
   await spawned
   expect(residentOwner(background()).err()).toBeNull()
+})
+
+test("completionLogs keeps lifecycle records and filters high-frequency completions", () => {
+  const rpc = {
+    kind: "rpc.client" as const,
+    system: "go_like",
+    method: "Get",
+    stream: false
+  }
+  const rows = [
+    { mode: "none" as const, result: undefined, completed: false },
+    { mode: "none" as const, result: { error: new Error("down") }, completed: false },
+    { mode: "failures" as const, result: undefined, completed: false },
+    { mode: "failures" as const, result: { error: new Error("down") }, completed: true },
+    { mode: "failures" as const, result: { error: canceled }, completed: false },
+    { mode: "all" as const, result: undefined, completed: true }
+  ]
+  for (const row of rows) {
+    const recorder = newTelemetryRecorder({ completionLogs: row.mode })
+    const ctx = withTelemetry(background(), recorder.telemetry)
+    beginCoreUnit(ctx, { kind: "config.reload", loadLink: null }).end()
+    beginCoreUnit(ctx, rpc).end(row.result)
+    const events = recorder.logs().map((item) => item.record.event)
+    expect(events.includes(LogEvent.configReloaded)).toBe(true)
+    expect(events.includes(LogEvent.rpcClientCompleted)).toBe(row.completed)
+  }
+})
+
+test("ending an http server unit records active requests up then down to zero", () => {
+  const recorder = newTelemetryRecorder()
+  const ctx = withTelemetry(background(), recorder.telemetry)
+  beginCoreUnit(ctx, { kind: "http.server", method: "POST", scheme: "https" }).end()
+  const active = recorder
+    .measurements()
+    .filter((item) => item.descriptor.name === MetricName.httpServerActiveRequests)
+    .map((item) => ({ value: item.value, attributes: item.attributes }))
+  const labels = {
+    [AttributeKey.httpRequestMethod]: "POST",
+    [AttributeKey.urlScheme]: "https"
+  }
+  expect(active).toEqual([
+    { value: 1, attributes: labels },
+    { value: -1, attributes: labels }
+  ])
+  expect(active.reduce((sum, item) => sum + item.value, 0)).toBe(0)
+})
+
+test("an aborted request ends the stream as canceled and writes no completion log", async () => {
+  const recorder = newTelemetryRecorder({ completionLogs: "failures" })
+  const ctx = withTelemetry(background(), recorder.telemetry)
+  const scope = beginCoreUnit(ctx, {
+    kind: "rpc.server",
+    system: "go_like",
+    method: "Get",
+    stream: true
+  })
+  const controller = new AbortController()
+  const wrapped = endAtBodyEnd(
+    scope,
+    new Response(
+      new ReadableStream({
+        start(source) {
+          source.enqueue(new TextEncoder().encode("payload"))
+          source.close()
+        }
+      })
+    ),
+    { signal: controller.signal }
+  )
+  controller.abort(canceled)
+  await wrapped.text()
+  const span = recorder.spans().find((item) => item.name === "Get")
+  expect(span?.status).toBe("unset")
+  expect(span?.attributes[AttributeKey.outcome]).toBe("canceled")
+  expect(span?.attributes[AttributeKey.errorType]).toBe("canceled")
+  expect(span?.attributes[AttributeKey.rpcStreamStatus]).toBe("canceled")
+  expect(recorder.logs().some((item) => item.record.event === LogEvent.rpcServerCompleted)).toBe(
+    false
+  )
+})
+
+test("withLogAttrs keeps bound attributes on later records", () => {
+  const inline: LogRecord[] = []
+  const child: LogRecord[] = []
+  const boundSeen: LogRecord["attrs"][] = []
+  const ctx = withTelemetry(
+    background(),
+    newTelemetry({
+      propagator: null,
+      logHandlers: [
+        {
+          enabled: () => true,
+          handle(_ctx, record) {
+            inline.push(record)
+          }
+        },
+        {
+          enabled: () => true,
+          handle() {},
+          withAttrs(attrs) {
+            boundSeen.push(attrs)
+            return {
+              enabled: () => true,
+              handle(_ctx, record) {
+                child.push(record)
+              }
+            }
+          }
+        }
+      ]
+    })
+  )
+  const bound = withLogAttrs(ctx, { request_id: "req-1" })
+  info(bound, "served", { route: "/list" })
+  info(bound, "done")
+
+  expect(inline.map((record) => record.attrs)).toEqual([
+    { request_id: "req-1", route: "/list" },
+    { request_id: "req-1" }
+  ])
+  expect(boundSeen).toEqual([{ request_id: "req-1" }])
+  expect(child.map((record) => record.attrs)).toEqual([{ route: "/list" }, {}])
+})
+
+test("a later withLogAttrs overrides the same key when the handler has no withAttrs", () => {
+  const seen: LogRecord["attrs"][] = []
+  const ctx = withTelemetry(
+    background(),
+    newTelemetry({
+      propagator: null,
+      logHandlers: [
+        {
+          enabled: () => true,
+          handle(_ctx, record) {
+            seen.push(record.attrs)
+          }
+        }
+      ]
+    })
+  )
+  const first = withLogAttrs(ctx, { request_id: "a", tenant: "kept" })
+  const child = withLogAttrs(first, { request_id: "b" })
+  info(first, "parent")
+  info(child, "child")
+
+  expect(seen).toEqual([
+    { request_id: "a", tenant: "kept" },
+    { request_id: "b", tenant: "kept" }
+  ])
 })
 
 function handler(name: string, order: string[], fail: boolean): LogHandler {

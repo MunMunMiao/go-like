@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { SQL } from "bun"
 
-import { background } from "@go-like/core/context"
+import { background, canceled, withCancel } from "@go-like/core/context"
 import type { JetStreamClient, PubAck } from "@nats-io/jetstream"
 
 import { publishNextOutbox } from "../src/nats"
@@ -56,6 +56,31 @@ function publisher(publications: Publication[] = [], failure?: Error): JetStream
 }
 
 describe("outbox publication", () => {
+  test("rejects a canceled outbox publish before it claims or publishes an event", async () => {
+    let calls = 0
+    const sql = Object.assign(
+      (() => {
+        calls += 1
+        return Promise.resolve([])
+      }) as unknown as SQL,
+      {
+        async begin<T>(): Promise<T> {
+          calls += 1
+          return [] as T
+        }
+      }
+    ) as SQL
+    const publications: Publication[] = []
+    const [ctx, cancel] = withCancel(background())
+    cancel()
+
+    await expect(publishNextOutbox(ctx, sql, publisher(publications), "publisher_1")).rejects.toBe(
+      canceled
+    )
+    expect(calls).toBe(0)
+    expect(publications).toHaveLength(0)
+  })
+
   test("returns idle when no outbox lease is available", async () => {
     const state = { claimed: false, marked: false, calls: 0 }
 

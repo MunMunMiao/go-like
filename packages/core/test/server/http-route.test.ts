@@ -288,6 +288,27 @@ test("an httpRoute ServiceError keeps its status instead of successStatus", asyn
   })
 })
 
+test("an httpRoute non-2xx Response keeps its status, body, and headers", async () => {
+  for (const status of [302, 404, 500, 503]) {
+    const response = await dispatch(
+      request("POST", "/v1/orders", "raw"),
+      (server) =>
+        server.registerHandler("orders", "get", () => {
+          return new Response("down", {
+            status,
+            headers: { "content-type": "text/plain", "x-cause": "backend" }
+          })
+        }),
+      httpRoute("POST", "/v1/orders", "orders", "get", 201)
+    )
+
+    expect(response.status).toBe(status)
+    expect(response.headers.get("content-type")).toBe("text/plain")
+    expect(response.headers.get("x-cause")).toBe("backend")
+    expect(await response.text()).toBe("down")
+  }
+})
+
 test("an internal RPC ServiceError uses the error status", async () => {
   const response = await dispatch(
     request("POST", "/machine-gateway/command", "{}", { "content-type": "application/json" }),

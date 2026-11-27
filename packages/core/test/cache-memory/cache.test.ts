@@ -42,6 +42,20 @@ test("TTL uses the injected clock and expires lazily as a miss", async () => {
   expect(await cache.get(background(), "forever")).toEqual(new Uint8Array([2]))
 })
 
+test("a put that omits TTL keeps the new value after the previous expiry", async () => {
+  let now = 10
+  const cache = newMemoryCache(
+    clock(function currentTime(): number {
+      return now
+    })
+  )
+  await cache.put(background(), "ttl", new Uint8Array([1]), expiresIn(5))
+  now = 12
+  await cache.put(background(), "ttl", new Uint8Array([2]))
+  now = 16
+  expect(await cache.get(background(), "ttl")).toEqual(new Uint8Array([2]))
+})
+
 test("default construction uses a real wall clock without background cleanup", async () => {
   const cache = newMemoryCache()
   await cache.put(background(), "short", new Uint8Array([1]), expiresIn(1))

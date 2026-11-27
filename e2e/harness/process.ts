@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { closeSync } from "node:fs"
-import { mkdir, stat } from "node:fs/promises"
+import { mkdir, rename, rm, stat } from "node:fs/promises"
 import { constants as osConstants } from "node:os"
 import { resolve } from "node:path"
 
@@ -834,35 +834,44 @@ async function defaultCompileNativeHelper(root: string): Promise<string> {
     throw new Error("prerequisite-native-compiler-unavailable: cc was not found")
   const binary = resolve(root, NativeHelperBinary)
   await mkdir(resolve(root, ".artifacts/e2e-native"), { recursive: true, mode: 0o700 })
-  const result = Bun.spawnSync(
-    [
-      compiler,
-      "-std=c11",
-      "-O2",
-      "-Wall",
-      "-Wextra",
-      "-Wpedantic",
-      "-Werror",
-      resolve(root, NativeHelperSource),
-      "-o",
-      binary
-    ],
-    { cwd: root, stdout: "pipe", stderr: "pipe" }
-  )
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `prerequisite-native-helper-build-failed: ${errorSummary(result.stderr.toString() || result.stdout.toString())}`
+  // Suites start in separate processes and may all find no binary at once. Each one builds and
+  // self-tests a private file beside the target and renames it into place, so two linkers never
+  // write the same output and no reader can observe a partially written executable.
+  const temporary = `${binary}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    const result = Bun.spawnSync(
+      [
+        compiler,
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        resolve(root, NativeHelperSource),
+        "-o",
+        temporary
+      ],
+      { cwd: root, stdout: "pipe", stderr: "pipe" }
     )
-  }
-  const selfTest = Bun.spawnSync([binary, "--self-test"], {
-    cwd: root,
-    stdout: "pipe",
-    stderr: "pipe"
-  })
-  if (selfTest.exitCode !== 0) {
-    throw new Error(
-      `prerequisite-native-helper-self-test-failed: ${errorSummary(selfTest.stderr.toString() || selfTest.stdout.toString())}`
-    )
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `prerequisite-native-helper-build-failed: ${errorSummary(result.stderr.toString() || result.stdout.toString())}`
+      )
+    }
+    const selfTest = Bun.spawnSync([temporary, "--self-test"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe"
+    })
+    if (selfTest.exitCode !== 0) {
+      throw new Error(
+        `prerequisite-native-helper-self-test-failed: ${errorSummary(selfTest.stderr.toString() || selfTest.stdout.toString())}`
+      )
+    }
+    await rename(temporary, binary)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
   }
   testPosixProtocolRoundTrip()
   await smokePosixNativeHelper(binary, root)

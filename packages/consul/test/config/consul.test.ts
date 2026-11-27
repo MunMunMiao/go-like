@@ -315,6 +315,60 @@ describe("Consul KV configuration source", () => {
     await watcher.stop(background())
   })
 
+  for (const status of [408, 425, 429]) {
+    test(`retries HTTP ${status} and delivers the next config revision`, async () => {
+      let requests = 0
+      const source = consulSource(
+        newConsulClient({
+          /** Returns one availability status, then a newer document. */
+          async fetch() {
+            requests += 1
+            if (requests === 1) return new Response(null, { status })
+            return kvResponse("{}", "6")
+          },
+          address: "http://consul:8500"
+        }),
+        {
+          key: "app/config",
+          retryInitialMs: 1,
+          retryMaximumMs: 1
+        }
+      )
+      const watcher = await source.watch?.(background(), "5")
+      if (watcher === undefined) throw new Error("watcher missing")
+      await expect(watcher.next(background())).resolves.toBeUndefined()
+      expect(requests).toBe(2)
+      await watcher.stop(background())
+    })
+  }
+
+  test("treats HTTP 400 as a terminal config watch failure", async () => {
+    let requests = 0
+    const source = consulSource(
+      newConsulClient({
+        /** Returns one non-retryable client error. */
+        async fetch() {
+          requests += 1
+          return new Response("bad request", { status: 400 })
+        },
+        address: "http://consul:8500"
+      }),
+      {
+        key: "app/config",
+        retryInitialMs: 1,
+        retryMaximumMs: 2
+      }
+    )
+    const watcher = await source.watch?.(background(), "5")
+    if (watcher === undefined) throw new Error("watcher missing")
+    await expect(watcher.next(background())).rejects.toMatchObject({
+      code: "GO_LIKE_CONSUL_HTTP",
+      status: 400
+    })
+    expect(requests).toBe(1)
+    await watcher.stop(background())
+  })
+
   test("retries a successful response whose body transport fails", async () => {
     const bodyFailure = new Error("response body transport failed")
     let requests = 0

@@ -1,0 +1,18 @@
+{
+  "method": "POST",
+  "path": "/v1/transfer-quotes",
+  "body": {
+    "requestId": "demo-1",
+    "sourceCountry": "DE",
+    "beneficiaryCountry": "FR",
+    "currency": "EUR",
+    "amountMinor": 50000
+  },
+  "status": 200,
+  "json": {
+    "requestId": "demo-1",
+    "rail": "sepa",
+    "feeMinor": 35,
+    "settlementBusinessDays": 1
+  }
+}

@@ -8,6 +8,7 @@ import {
 } from "../../src/broker/index"
 import { registerSubscriberTerminal, subscriberTerminal } from "../../src/broker/provider"
 import { background, withCancelCause, type Context } from "../../src/context"
+import { deferred, turn } from "../support/helpers"
 
 interface NativeEvent {
   readonly sequence: number
@@ -436,5 +437,47 @@ describe("broker subscription Server", () => {
 
     await expect(running).rejects.toThrow("outside its owner stop")
     await server.stop(background())
+  })
+
+  test("stop rejects a canceled caller while provider unsubscribe keeps draining", async () => {
+    const release = deferred<void>()
+    let unsubscribeCalls = 0
+    const server = newBrokerServer(
+      {
+        async subscribe(): Promise<Subscriber> {
+          return Object.freeze({
+            topic: "topic",
+            async unsubscribe(): Promise<void> {
+              unsubscribeCalls += 1
+              await release.promise
+            }
+          })
+        }
+      },
+      "topic",
+      function receive() {}
+    )
+    const running = server.start(background())
+    await turn()
+    const [ctx, cancel] = withCancelCause(background())
+    const reason = new Error("stop caller canceled")
+    const stopping = server.stop(ctx)
+    cancel(reason)
+    const outcome: { current: "pending" | "fulfilled" | Error } = { current: "pending" }
+    void stopping.then(
+      () => {
+        outcome.current = "fulfilled"
+      },
+      (error: unknown) => {
+        outcome.current = error instanceof Error ? error : new Error("non-Error stop rejection")
+      }
+    )
+    await turn()
+    expect(outcome.current).toBe(reason)
+    expect(unsubscribeCalls).toBe(1)
+    release.resolve()
+    await running
+    await server.stop(background())
+    expect(unsubscribeCalls).toBe(1)
   })
 })

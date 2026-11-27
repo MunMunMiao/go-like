@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { background, withCancel } from "../../src/context"
+import { background, withCancelCause } from "../../src/context"
 import { newMemoryRegistry } from "../../src/registry/memory"
 import type { ServiceInstance } from "../../src/registry/types"
 
@@ -36,12 +36,13 @@ test("stores, replaces, watches, and removes process-local instances", async () 
   await registry.deregister(background(), second)
   await watcher.stop(background())
 
-  const [ctx, cancel] = withCancel(background())
-  cancel()
-  await expect(registry.register(ctx, first)).rejects.toThrow()
-  await expect(registry.deregister(ctx, first)).rejects.toThrow()
-  await expect(registry.getService(ctx, "orders")).rejects.toThrow()
-  await expect(registry.watch(ctx, "orders")).rejects.toThrow()
+  const marker = new Error("caller cancel cause")
+  const [ctx, cancel] = withCancelCause(background())
+  cancel(marker)
+  await expect(registry.register(ctx, first)).rejects.toBe(marker)
+  await expect(registry.deregister(ctx, first)).rejects.toBe(marker)
+  await expect(registry.getService(ctx, "orders")).rejects.toBe(marker)
+  await expect(registry.watch(ctx, "orders")).rejects.toBe(marker)
   expect(() => newMemoryRegistry({ watchBufferSize: 0 })).toThrow(RangeError)
   await expect(registry.getService(background(), "")).rejects.toThrow(
     "service name must be a non-empty string"

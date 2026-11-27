@@ -77,6 +77,31 @@ function compatibilitySuite(
   })
 }
 
+/**
+ * An explicit-only suite that needs Docker and owns its resources itself. The command creates
+ * them through OwnedDocker pairs and verifies their cleanup, so the executor adds no suite owner.
+ */
+function explicitDockerSuite(
+  id: string,
+  cwd: string,
+  command: readonly string[],
+  timeoutMs: number
+): SuiteDefinition {
+  return definition({
+    id,
+    tags: ["registered"],
+    defaultScopes: ["suites"],
+    includeInAll: false,
+    explicitOnly: true,
+    cwd,
+    command,
+    timeoutMs,
+    requiredTools: ["bun", "docker"],
+    requiresDocker: true,
+    dockerOwnership: "none"
+  })
+}
+
 function provider(
   id: string,
   cwd: string,
@@ -142,6 +167,14 @@ const Definitions: readonly SuiteDefinition[] = Object.freeze([
     "bun",
     "node"
   ]),
+  // The images are pinned by digest and only inspected in the local Docker store, never pulled, so
+  // this suite is explicit-only. Run it with: bun e2e/run.ts --suite example-task-docker
+  explicitDockerSuite(
+    "example-task-docker",
+    ".",
+    ["bun", "test", "--isolate", "e2e/example-task-docker.test.ts"],
+    600_000
+  ),
   suite("web-node-native", "packages/core", ["bun", "run", "test:e2e:web-native"], 60_000, [
     "bun",
     "node"

@@ -120,6 +120,69 @@ describe("ServiceError", () => {
     ).toThrow(RangeError)
   })
 
+  test("accepts exactly 32 ServiceError metadata entries", () => {
+    const metadata = Object.fromEntries(
+      Array.from({ length: 32 }, (_value, index) => [`k${index.toString().padStart(2, "0")}`, "v"])
+    )
+    const failure = serviceError("failure", "failure", 500, metadata)
+
+    expect(failure.metadata).toEqual(metadata)
+    expect(() =>
+      serviceError(
+        "failure",
+        "failure",
+        500,
+        Object.fromEntries(
+          Array.from({ length: 33 }, (_value, index) => [
+            `k${index.toString().padStart(2, "0")}`,
+            "v"
+          ])
+        )
+      )
+    ).toThrow("ServiceError metadata exceeds 32 entries")
+  })
+
+  test("accepts a ServiceError metadata key of 128 UTF-8 bytes", () => {
+    const key = "k".repeat(128)
+    const failure = serviceError("failure", "failure", 500, { [key]: "v" })
+
+    expect(failure.metadata).toEqual({ [key]: "v" })
+    expect(() => serviceError("failure", "failure", 500, { ["k".repeat(129)]: "v" })).toThrow(
+      "ServiceError metadata key exceeds 128 UTF-8 bytes"
+    )
+  })
+
+  test("accepts a ServiceError metadata value of 1024 UTF-8 bytes", () => {
+    const value = "v".repeat(1_024)
+    const failure = serviceError("failure", "failure", 500, { key: value })
+
+    expect(failure.metadata).toEqual({ key: value })
+    expect(() => serviceError("failure", "failure", 500, { key: "v".repeat(1_025) })).toThrow(
+      "ServiceError metadata value exceeds 1024 UTF-8 bytes"
+    )
+  })
+
+  test("accepts a ServiceError canonical body of exactly 8192 bytes", async () => {
+    // Eight 3-byte keys, 800-byte values, and a 1682-byte message encode to 8192 bytes.
+    const code = "c"
+    const message = "m".repeat(1_682)
+    const metadata = Object.fromEntries(
+      Array.from({ length: 8 }, (_value, index) => [
+        `k${index.toString().padStart(2, "0")}`,
+        "v".repeat(800)
+      ])
+    )
+    const canonical = JSON.stringify({ code, message, metadata })
+
+    expect(Encoder.encode(canonical).byteLength).toBe(8_192)
+    expect(await serviceErrorResponse(serviceError(code, message, 500, metadata)).text()).toBe(
+      canonical
+    )
+    expect(() => serviceError(code, `${message}x`, 500, metadata)).toThrow(
+      "ServiceError canonical body exceeds 8192 bytes"
+    )
+  })
+
   test("encodes status and the exact JSON key set without carrier headers", async () => {
     const failure = serviceError("orders.denied", "request denied", 403, { z: "last", a: "first" })
     const response = serviceErrorResponse(failure)

@@ -35,6 +35,27 @@ test("finalization preserves single primary and cleanup identities", () => {
   )
 })
 
+test("finalization aggregates every cleanup failure in order when the primary operation succeeds", () => {
+  const cleanupA = new Error("cleanup-a")
+  const cleanupB = new Error("cleanup-b")
+  let failure: unknown = null
+  try {
+    finalizeWithCleanup(
+      null,
+      [
+        { label: "a", error: cleanupA },
+        { label: "b", error: cleanupB }
+      ],
+      "joint failure"
+    )
+  } catch (error) {
+    failure = error
+  }
+  expect(failure).toBeInstanceOf(AggregateError)
+  expect((failure as AggregateError).message).toBe("joint failure")
+  expect((failure as AggregateError).errors).toEqual([cleanupA, cleanupB])
+})
+
 test("finalization aggregates primary first and cleanup failures in order", () => {
   const primary = new Error("primary")
   const cleanupA = new Error("cleanup-a")

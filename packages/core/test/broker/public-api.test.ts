@@ -29,3 +29,14 @@ test("provider subpath contains only private terminal association helpers", () =
     )
   ).toThrow(/^broker provider terminal must be a Promise$/)
 })
+
+test("mutating one snapshotBrokerMessage body read leaves the next read unchanged", () => {
+  const snapshot = BrokerProvider.snapshotBrokerMessage({
+    headers: {},
+    body: new Uint8Array([7])
+  })
+  const first = snapshot.body
+  first[0] = 9
+  expect(snapshot.body[0]).toBe(7)
+  expect(snapshot.body).not.toBe(snapshot.body)
+})

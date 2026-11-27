@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { decodeJson, encodeJson, jsonCodec } from "../../../src/struct/codec/json"
-import { isStructError } from "../../../src/struct/errors"
+import { isStructError, StructError } from "../../../src/struct/errors"
 import { struct } from "../../../src/struct/index"
 
 describe("codec/json.ts", () => {
@@ -290,6 +290,24 @@ describe("codec/json.ts", () => {
     expect(() => encodeJson(Payload, [])).toThrow("ambiguous union encode")
   })
 
+  test("rejects an ambiguous union when one branch wire output is a strict key subset", () => {
+    const Payload = struct.or(
+      struct.object({ a: struct.string() }),
+      struct.object({ a: struct.string(), b: struct.string() })
+    )
+    let error: unknown
+    try {
+      encodeJson(Payload, { a: "x", b: "y" })
+    } catch (caught) {
+      error = caught
+    }
+
+    expect(error).toBeInstanceOf(TypeError)
+    expect((error as Error).message).toBe(
+      "ambiguous union encode: multiple union branches match with different wire output"
+    )
+  })
+
   test("decodes aliased discriminated union objects symmetrically", () => {
     const event = struct.discriminatedUnion("type", [
       struct.object({
@@ -542,7 +560,18 @@ test("jsonCodec and Standard Schema report invalid values", () => {
   expect(codec.mediaType).toBe("application/json")
   expect(codec.decode(codec.encode(7))).toBe(7)
   expect(() => codec.decode("no" as never)).toThrow(TypeError)
-  expect(() => codec.decode(new Uint8Array([0xff]))).toThrow()
+  let invalidUtf8: unknown
+  try {
+    invalidUtf8 = codec.decode(new Uint8Array([0xff]))
+  } catch (error) {
+    invalidUtf8 = error
+  }
+  expect(invalidUtf8).toBeInstanceOf(StructError)
+  expect((invalidUtf8 as StructError).issues[0]).toMatchObject({
+    code: "custom",
+    expected: "UTF-8 JSON",
+    message: "invalid UTF-8"
+  })
   expect(() => codec.decode(new TextEncoder().encode("{"))).toThrow()
   const standard = (count as { "~standard": { validate(value: unknown): unknown } })["~standard"]
   expect(standard.validate(4)).toEqual({ value: 4 })
@@ -569,4 +598,20 @@ test("jsonCodec and Standard Schema report invalid values", () => {
     }
   }
   expect(isStructError(hostile)).toBe(false)
+})
+
+test("jsonCodec rejects invalid UTF-8 that would otherwise be a JSON string", () => {
+  const codec = jsonCodec(struct.string())
+  let caught: unknown
+  try {
+    caught = codec.decode(new Uint8Array([0x22, 0xff, 0x22]))
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBeInstanceOf(StructError)
+  expect((caught as StructError).issues[0]).toMatchObject({
+    code: "custom",
+    expected: "UTF-8 JSON",
+    message: "invalid UTF-8"
+  })
 })

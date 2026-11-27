@@ -159,6 +159,40 @@ describe("file configuration source", () => {
     expect(stops).toBe(1)
   })
 
+  test("rolls back the native watcher with the exact cancel cause when reconciliation read returns a valid document", async () => {
+    const [ctx, cancel] = withCancelCause(background())
+    const reason = new Error("cancel during reconciliation read")
+    let stops = 0
+    let doneCalls = 0
+    const source = fileSource(
+      {
+        /** Cancels during the post-admission read and still returns a valid document. */
+        async read() {
+          cancel(reason)
+          return { text: "{}", revision: "r2" }
+        },
+        /** Transfers one watcher that must be rolled back after the canceled reconciliation read. */
+        async watch() {
+          return {
+            /** Records native rollback. */
+            async stop() {
+              stops += 1
+            },
+            /** Records observation of the native terminal barrier. */
+            done() {
+              doneCalls += 1
+              return Promise.resolve()
+            }
+          }
+        }
+      },
+      "config.json"
+    )
+
+    await expect(source.watch?.(ctx, "r1")).rejects.toBe(reason)
+    expect({ stops, doneCalls }).toEqual({ stops: 1, doneCalls: 1 })
+  })
+
   test("keeps Context inspection failure primary during revision reconciliation", async () => {
     const inspectionFailure = new Error("reconciliation Context inspection failed")
     let inspections = 0
@@ -555,6 +589,29 @@ describe("file configuration source", () => {
         }
       },
       "config.json"
+    )
+
+    await expect(source.load(ctx)).rejects.toBe(reason)
+  })
+
+  test("rejects load with the exact Context cause when the decoder cancels and returns a document", async () => {
+    const [ctx, cancel] = withCancelCause(background())
+    const reason = new Error("decode canceled")
+    const source = fileSource(
+      {
+        /** Returns one complete document so decoding is the cancellation point. */
+        async read() {
+          return { text: "{}", revision: "rev-decode" }
+        }
+      },
+      "config.json",
+      {
+        /** Cancels during decode and still returns a publishable document. */
+        decode() {
+          cancel(reason)
+          return { enabled: true }
+        }
+      }
     )
 
     await expect(source.load(ctx)).rejects.toBe(reason)

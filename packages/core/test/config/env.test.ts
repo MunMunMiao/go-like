@@ -251,4 +251,28 @@ describe("environment configuration source", () => {
     })
     expect(() => envSource(accessorEnvironment)).toThrow("data properties")
   })
+
+  test("passes the frozen validated path to the environment value decoder", async () => {
+    let path: readonly string[] | undefined
+    const source = envSource(
+      { APP_HTTP__PORT: "8080" },
+      {
+        prefix: "APP_",
+        decode(_value, _environmentName, decodedPath) {
+          path = decodedPath
+          return decodedPath.join(".")
+        }
+      }
+    )
+
+    expect(path).toEqual(["http", "port"])
+    expect(Object.isFrozen(path)).toBe(true)
+    expect(() => {
+      ;(path as string[]).push("extra")
+    }).toThrow(TypeError)
+    expect(await source.load(background())).toEqual({
+      value: { http: { port: "http.port" } },
+      revision: null
+    })
+  })
 })

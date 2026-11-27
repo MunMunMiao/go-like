@@ -18,6 +18,7 @@ import { join } from "node:path"
 import {
   closeDurableJsonDirectory,
   isDurableJsonTemporaryComponent,
+  MaximumDurableJsonBytes,
   openDurableJsonDirectory,
   readDurableJson,
   writeDurableJson,
@@ -407,4 +408,40 @@ test("durable JSON rejects forged opaque handles", async () => {
   await expect(closeDurableJsonDirectory(forged)).rejects.toThrow(
     "unknown durable JSON directory handle"
   )
+})
+
+const MaximumPublicationStabilizationTimeoutMs = 30_000
+
+test("durable JSON rejects maximumBytes outside the supported bound", async () => {
+  if (!Posix) return
+  const directory = await createTempDirectory("go-like-durable-max-bytes-")
+  try {
+    for (const maximumBytes of [0, 1.5, MaximumDurableJsonBytes + 1]) {
+      await expect(openDurableJsonDirectory(directory.path, { maximumBytes })).rejects.toThrow(
+        "durable JSON maximumBytes is outside the supported bound"
+      )
+    }
+  } finally {
+    await removeTempDirectory(directory)
+  }
+})
+
+test("durable JSON rejects a publication stabilization timeout outside the supported bound", async () => {
+  if (!Posix) return
+  const directory = await createTempDirectory("go-like-durable-stabilize-bound-")
+  try {
+    for (const publicationStabilizationTimeoutMs of [
+      0,
+      1.5,
+      MaximumPublicationStabilizationTimeoutMs + 1
+    ]) {
+      await expect(
+        openDurableJsonDirectory(directory.path, { publicationStabilizationTimeoutMs })
+      ).rejects.toThrow(
+        "durable JSON publication stabilization timeout is outside the supported bound"
+      )
+    }
+  } finally {
+    await removeTempDirectory(directory)
+  }
 })

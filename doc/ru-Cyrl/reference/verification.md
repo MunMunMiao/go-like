@@ -30,7 +30,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-`bun run verify` выполняет `test:protobuf`, `fmt:check`, `lint:check`, `typecheck`, `build` и `test:unit:coverage` в этом порядке. Стадия покрытия запускает каждый скрипт покрытия корня и workspace и заканчивается `coverage:verify`. `examples/payments-ledger` — исключение области модульных тестов: его скрипт покрытия также запускает сценарий PostgreSQL и NATS и поэтому нуждается в Docker.
+`bun run verify` выполняет `test:protobuf`, `fmt:check`, `lint:check`, `typecheck`, `build`, `release:check` и `test:unit:coverage` в этом порядке. Стадия покрытия запускает каждый скрипт покрытия корня и workspace и заканчивается `coverage:verify`. `examples/payments-ledger` — исключение области модульных тестов: его скрипт покрытия также запускает сценарий PostgreSQL и NATS и поэтому нуждается в Docker.
 
 `fmt` исправляет форматирование. `lint` применяет безопасные исправления Oxlint, форматирует результат и завершается успешно только при нуле предупреждений:
 
@@ -47,6 +47,7 @@ bun run fmt:check
 bun run lint:check
 bun run typecheck
 bun run build
+bun run release:check
 bun run test:unit
 bun run test:unit:coverage
 bun run test:parallel

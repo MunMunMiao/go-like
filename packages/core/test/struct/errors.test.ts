@@ -248,6 +248,20 @@ describe("errors.ts errorMap", () => {
     expect(err?.issues[0]?.message).toBe("Expected string at <root>, received 42")
   })
 
+  test("errorMap returning an empty string replaces the default message", () => {
+    const [err] = parse(struct.number(), "no", { errorMap: () => "" })
+    expect(err).toBeInstanceOf(StructError)
+    if (!err) {
+      throw new Error("expected parse error")
+    }
+
+    expect(err.issues[0]?.message).toBe("")
+    expect(err.message).toBe("")
+    expect(err.prettify()).toBe("× <root>: ")
+    expect(err.flatten().formErrors).toEqual([""])
+    expect(err.format()._errors).toEqual([""])
+  })
+
   test("omitting errorMap uses default messages", () => {
     const [after] = parse(struct.string(), 42)
     expect(after).toBeInstanceOf(StructError)

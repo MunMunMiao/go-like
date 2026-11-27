@@ -12,7 +12,13 @@ import {
 import type { LogLevel } from "../../src/log"
 import { newClient, withEndpoint, withTransport, type Client } from "../../src/client"
 import { struct } from "../../src/struct"
-import { endpoint, isServiceError, serviceError, type ServerStream } from "../../src/transport"
+import {
+  endpoint,
+  isServiceError,
+  serviceError,
+  type ServerStream,
+  type Transport
+} from "../../src/transport"
 import { eventStreamContentType } from "../../src/transport/internal/sse"
 import { newMemoryTransport, type MemoryTransport } from "../../src/transport/memory"
 import {
@@ -1028,6 +1034,102 @@ test("an uninstrumented stream still delivers its terminal event and records not
     await server.stop(background())
     await running
   }
+})
+
+/** Dials a direct transport that rejects before any response. */
+function rejectingTransport(stage: "dial" | "fetch", failure: Error): Transport {
+  return {
+    kind(): string {
+      return "rejecting"
+    },
+    init(): void {},
+    options(): never {
+      throw new Error("unused options")
+    },
+    async dial(): Promise<{
+      fetch(ctx: Context, request: Request): Promise<Response>
+      close(ctx: Context): Promise<void>
+    }> {
+      if (stage === "dial") throw failure
+      return {
+        async fetch(): Promise<Response> {
+          throw failure
+        },
+        async close(): Promise<void> {}
+      }
+    },
+    async listen(): Promise<never> {
+      throw new Error("unused listen")
+    },
+    string(): string {
+      return "rejecting"
+    }
+  }
+}
+
+/** Asserts a pre-response rejection still finishes the rpc.client unit. */
+async function expectRejectedCall(stage: "dial" | "fetch", errorName: string): Promise<void> {
+  const failure = new Error(secret)
+  failure.name = errorName
+  const recorder = newTelemetryRecorder()
+  const traced = withTelemetry(background(), recorder.telemetry)
+  const client = newClient(
+    withTransport(rejectingTransport(stage, failure)),
+    withEndpoint("http://127.0.0.1:9/")
+  )
+  try {
+    await expect(
+      client.call(traced, {
+        service: "orders",
+        endpoint: "Get",
+        headers: {},
+        body: new Uint8Array()
+      })
+    ).rejects.toBe(failure)
+    const spans = recorder
+      .spans()
+      .filter((span) => span.kind === "client" && span.name === "orders/Get")
+    expect(spans).toHaveLength(1)
+    const span = spans[0]
+    if (span === undefined) throw new Error("missing client span")
+    expect(span.ended).toBe(true)
+    expect(span.status).toBe("error")
+    expect(span.attributes).toMatchObject({
+      [AttributeKey.rpcSystemName]: SemconvValue.rpcSystemGoLike,
+      [AttributeKey.rpcMethod]: "orders/Get",
+      [AttributeKey.rpcStream]: false,
+      [AttributeKey.outcome]: SemconvValue.outcomeFailure,
+      [AttributeKey.rpcStatusCode]: "internal",
+      [AttributeKey.errorType]: errorName
+    })
+    expect(span.attributes[AttributeKey.rpcStreamMessages]).toBeUndefined()
+    expect(span.attributes[AttributeKey.rpcStreamStatus]).toBeUndefined()
+    expect(JSON.stringify(span.attributes)).not.toContain(secret)
+    expect(typeof span.attributes[AttributeKey.durationMs]).toBe("number")
+    const durations = recorder
+      .measurements()
+      .filter((item) => item.descriptor.name === MetricName.rpcClientCallDuration)
+    expect(durations).toHaveLength(1)
+    expect(durations[0]?.attributes).toMatchObject({
+      [AttributeKey.rpcMethod]: "orders/Get",
+      [AttributeKey.rpcStatusCode]: "internal",
+      [AttributeKey.errorType]: errorName
+    })
+    expectCompletion(recorder, LogEvent.rpcClientCompleted, "warn", SemconvValue.outcomeFailure)
+    const logged = recorder.logs().find((item) => item.record.event === LogEvent.rpcClientCompleted)
+    expect(logged?.record.attrs[AttributeKey.errorType]).toBe(errorName)
+    expect(JSON.stringify(logged?.record)).not.toContain(secret)
+  } finally {
+    await client.close(background())
+  }
+}
+
+test("a unary call whose transport.fetch throws ends the rpc.client span as a failure", async () => {
+  await expectRejectedCall("fetch", "FetchRejected")
+})
+
+test("a unary call whose transport.dial throws ends the rpc.client span as a failure", async () => {
+  await expectRejectedCall("dial", "DialRejected")
 })
 
 /** Reads a real span id, treating the all-zero placeholder as no span. */

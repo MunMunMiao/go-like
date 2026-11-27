@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/energy-settlements",
+  "body": {
+    "accountId": "account-demo",
+    "meterId": "meter-demo",
+    "period": "2026-07",
+    "tariffBand": "peak",
+    "kilowattHours": 12
+  },
+  "status": 201,
+  "json": {
+    "accountId": "account-demo",
+    "tariffBand": "peak",
+    "kilowattHours": 12,
+    "rateMinorPerKwh": 41,
+    "amountMinor": 492
+  }
+}

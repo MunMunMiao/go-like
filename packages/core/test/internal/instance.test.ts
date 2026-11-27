@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 import { expect, test } from "bun:test"
 
@@ -212,5 +212,60 @@ test("production code does not read the instance slot to decide identity", () =>
     if (path.endsWith(`${join("internal", "instance.ts")}`)) return false
     return readFileSync(path, "utf8").includes("go-like.core.instances")
   })
+  expect(offenders).toEqual([])
+})
+
+// D6 exemptions: type phantoms and non-identity sentinels. A new unique-symbol module is not exempt.
+const typeOnlyUniqueSymbols = [
+  "src/config/config.ts",
+  "src/struct/compile-decode.ts",
+  "src/struct/compile-encode.ts",
+  "src/telemetry/types.ts",
+  "src/transport/service.ts",
+  "src/web/node-fetch-bridge.ts"
+] as const
+
+const requiredBrandModules = [
+  "src/app/options.ts",
+  "src/metadata/index.ts",
+  "src/transport/errors.ts",
+  "src/transport/transport-info.ts"
+] as const
+
+/** Runtime `NameBrand = new WeakMap|WeakSet`, including `new (globalThis.WeakMap)`. */
+function hasBrandRegistry(source: string): boolean {
+  return /(?:const|let|var)\s+[A-Za-z_$][\w$]*Brand\s*=\s*new\s+(?:\(\s*globalThis\s*\.\s*Weak(?:Map|Set)\b\s*\)|(?:globalThis\s*\.\s*)?Weak(?:Map|Set)\b)/.test(
+    source
+  )
+}
+
+function hasUniqueSymbol(source: string): boolean {
+  return /\bunique symbol\b/.test(source)
+}
+
+function usesCoreInstance(source: string): boolean {
+  const uses = source.match(/\bcoreInstance\b/g) ?? []
+  return uses.length > 1 && /from\s+["'](?:\.\.\/)+internal\/instance["']/.test(source)
+}
+
+test("modules that own a unique-symbol brand or a Brand registry import coreInstance", () => {
+  const packageRoot = join(import.meta.dir, "../..")
+  const exempt = new Set<string>(typeOnlyUniqueSymbols)
+  const owners: string[] = []
+  const offenders: string[] = []
+  for (const path of sourceFiles(join(packageRoot, "src"))) {
+    const source = readFileSync(path, "utf8")
+    const relativePath = relative(packageRoot, path).replaceAll("\\", "/")
+    const brandRegistry = hasBrandRegistry(source)
+    const uniqueSymbol = hasUniqueSymbol(source)
+    if (!brandRegistry && !uniqueSymbol) continue
+    owners.push(relativePath)
+    if (usesCoreInstance(source)) continue
+    if (!brandRegistry && exempt.has(relativePath)) continue
+    offenders.push(relativePath)
+  }
+  for (const required of requiredBrandModules) {
+    if (!owners.includes(required)) offenders.push(`missing ${required}`)
+  }
   expect(offenders).toEqual([])
 })

@@ -277,6 +277,40 @@ describe("Consul Store CRUD, CAS, and pagination", () => {
     expect(store.string()).toBe("consul")
     backend.reset()
   })
+
+  test("accepts a Store key of exactly 1024 UTF-8 bytes and rejects 1025", async () => {
+    const backend = fakeConsul()
+    const store = newConsulStore(
+      newConsulClient({
+        fetch: backend.fetch,
+        address: "http://consul.test"
+      })
+    )
+    const key = "x".repeat(1_024)
+    const written = await store.write(background(), { key, value: Uint8Array.of(1) })
+    expect(written.key).toBe(key)
+    expect(Array.from(written.value)).toEqual([1])
+    expect(await store.read(background(), key)).toEqual(written)
+    await expect(
+      store.write(background(), { key: "x".repeat(1_025), value: Uint8Array.of(1) })
+    ).rejects.toThrow("key exceeds 1024")
+    backend.reset()
+  })
+
+  test("accepts a list limit of exactly 1000 and rejects 1001", async () => {
+    const backend = fakeConsul()
+    const store = newConsulStore(
+      newConsulClient({
+        fetch: backend.fetch,
+        address: "http://consul.test"
+      })
+    )
+    const page = await store.list(background(), limit(1_000))
+    expect(page.records).toEqual([])
+    expect(page.cursor).toBeNull()
+    await expect(store.list(background(), limit(1_001))).rejects.toThrow("list limit exceeds 1000")
+    backend.reset()
+  })
 })
 
 describe("Consul Store TTL sessions", () => {
@@ -484,6 +518,75 @@ describe("Consul Store uncertain-response readback", () => {
       store.write(background(), { key: "unproven", value: Uint8Array.of(1) })
     ).rejects.toMatchObject({ code: "GO_LIKE_CONSUL_STORE_UNCERTAIN", operation: "write" })
     expect(requests).toBe(3)
+  })
+
+  test("rejects a lost persistent write when readback shows another writer's payload", async () => {
+    const foreign = activeRow("stolen", 41)
+    const queued = [new Response(null, { status: 404 }), Response.json([foreign])]
+    let lost = false
+    const store = newConsulStore(
+      newConsulClient({
+        /** Loses the KV write, then serves another writer's exact row. */
+        async fetch(request): Promise<Response> {
+          if (!lost && request.method === "PUT") {
+            lost = true
+            throw new Error("write response lost")
+          }
+          const response = queued.shift()
+          if (response === undefined) throw new Error("unexpected request")
+          return response
+        },
+        address: "http://consul.test"
+      })
+    )
+    await expect(
+      store.write(background(), { key: "stolen", value: Uint8Array.of(1) })
+    ).rejects.toMatchObject({ code: "GO_LIKE_CONSUL_STORE_UNCERTAIN", operation: "write" })
+    expect(lost).toBe(true)
+    expect(queued).toHaveLength(0)
+  })
+
+  test("rejects a lost TTL write when readback has the payload but a null session", async () => {
+    const key = "stolen-ttl"
+    let payload: string | null = null
+    let readback = false
+    const store = newConsulStore(
+      newConsulClient({
+        /** Loses the acquire write, then serves this payload without its session. */
+        async fetch(request): Promise<Response> {
+          const url = new URL(request.url)
+          if (request.method === "GET" && url.pathname.startsWith("/v1/kv/")) {
+            if (payload === null) return new Response(null, { status: 404 })
+            readback = true
+            return Response.json([
+              {
+                Key: `go-like/store/${key}`,
+                ModifyIndex: 55,
+                Value: encodeBase64(new TextEncoder().encode(payload)),
+                Session: null
+              }
+            ])
+          }
+          if (request.method === "PUT" && url.pathname === "/v1/session/create") {
+            return Response.json({ ID: "session-ours" })
+          }
+          if (request.method === "PUT" && url.pathname.startsWith("/v1/kv/")) {
+            payload = await request.text()
+            throw new Error("write response lost")
+          }
+          if (request.method === "PUT" && url.pathname.startsWith("/v1/session/destroy/")) {
+            return new Response("true")
+          }
+          throw new Error(`unexpected request ${request.method} ${url.pathname}`)
+        },
+        address: "http://consul.test"
+      })
+    )
+    await expect(
+      store.write(background(), { key, value: Uint8Array.of(1) }, expiresIn(10_000))
+    ).rejects.toMatchObject({ code: "GO_LIKE_CONSUL_STORE_UNCERTAIN", operation: "write" })
+    expect(payload).not.toBeNull()
+    expect(readback).toBe(true)
   })
 
   test("returns stable uncertainty when lost write/delete readback also fails", async () => {

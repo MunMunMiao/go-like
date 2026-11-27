@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test"
 import vm from "node:vm"
 
+import { background } from "../../src/context"
 import { newProbeRegistry } from "../../src/health"
+import { LogEvent, withTelemetry } from "../../src/telemetry"
+import { newTelemetryRecorder } from "../../src/testing"
 import { createHealthHandler } from "../../src/web/health"
+import { serveWebRequest } from "../../src/web/serve"
 
 async function json(response: Response): Promise<unknown> {
   return await response.json()
@@ -89,6 +93,28 @@ test("custom paths are validated, snapshotted, and distinct", async () => {
   const missing = await handler(new Request("https://service.test/mutated"))
   expect(ok.status).toBe(200)
   expect(missing.status).toBe(404)
+})
+
+test("createHealthHandler rejects a registry missing register or check at construction", () => {
+  const message = "registry must implement ProbeRegistry"
+
+  let missingCheck: unknown
+  try {
+    createHealthHandler({ register: () => () => false } as never)
+  } catch (error) {
+    missingCheck = error
+  }
+  expect(missingCheck).toBeInstanceOf(TypeError)
+  expect(missingCheck instanceof Error ? missingCheck.message : undefined).toBe(message)
+
+  let missingRegister: unknown
+  try {
+    createHealthHandler({ check: async () => ({}) } as never)
+  } catch (error) {
+    missingRegister = error
+  }
+  expect(missingRegister).toBeInstanceOf(TypeError)
+  expect(missingRegister instanceof Error ? missingRegister.message : undefined).toBe(message)
 })
 
 test("registry structural failures return the exact sanitized payload", async () => {
@@ -193,7 +219,9 @@ test("structural registry reports require public names and consistent ok/error s
     { kind: "ready", ok: true, checks: [{ name: "postgres://secret", ok: true, error: null }] },
     { kind: "ready", ok: true, checks: [{ name: "x", ok: false, error: new Error("private") }] },
     { kind: "ready", ok: false, checks: [{ name: "x", ok: true, error: null }] },
-    { kind: "ready", ok: false, checks: [{ name: "x", ok: true, error: new Error("private") }] }
+    { kind: "ready", ok: false, checks: [{ name: "x", ok: true, error: new Error("private") }] },
+    { kind: "ready", ok: false, checks: [{ name: "x", ok: false, error: null }] },
+    { kind: "ready", ok: false, checks: [{ name: "x", ok: false, error: "bad" }] }
   ]) {
     const handler = createHealthHandler({
       register: () => () => false,
@@ -330,4 +358,45 @@ test("request abort is propagated to the registry through the Context bridge", a
   expect(await response.text()).toBe(
     '{"status":"unavailable","checks":[{"name":"abort","status":"failed"}]}'
   )
+})
+
+test("a host unit serving health responses writes no completion log", async () => {
+  const registry = newProbeRegistry()
+  registry.register("live", "db", () => {
+    throw new Error("down")
+  })
+  registry.register("ready", "app", () => {})
+  const handler = createHealthHandler(registry)
+  const recorder = newTelemetryRecorder()
+  const ctx = withTelemetry(background(), recorder.telemetry)
+
+  const ordinary = await serveWebRequest(
+    ctx,
+    () => new Response("ok"),
+    new Request("https://service.test/work")
+  )
+  expect(ordinary.status).toBe(200)
+  expect(await ordinary.text()).toBe("ok")
+  expect(recorder.spans()).toHaveLength(1)
+  expect(recorder.spans()[0]?.ended).toBe(true)
+  expect(recorder.logs()).toHaveLength(1)
+  expect(recorder.logs()[0]?.record.event).toBe(LogEvent.httpServerCompleted)
+
+  async function expectSilentHealth(request: Request, status: number): Promise<void> {
+    recorder.reset()
+    const response = await serveWebRequest(ctx, handler, request)
+    expect(response.status).toBe(status)
+    await response.text()
+    expect(recorder.spans()).toHaveLength(1)
+    const span = recorder.spans()[0]
+    expect(span?.ended).toBe(true)
+    expect(span?.name).toBe(request.method)
+    expect(span?.events.some((event) => event.name === LogEvent.httpServerCompleted)).toBe(false)
+    expect(recorder.logs()).toEqual([])
+  }
+
+  await expectSilentHealth(new Request("https://service.test/readyz"), 200)
+  await expectSilentHealth(new Request("https://service.test/livez"), 503)
+  await expectSilentHealth(new Request("https://service.test/missing"), 404)
+  await expectSilentHealth(new Request("https://service.test/readyz", { method: "POST" }), 405)
 })

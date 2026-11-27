@@ -262,3 +262,81 @@ test("watch retries temporary failures before emitting a recovered snapshot", as
     await provider.deregister(background(), current)
   }
 })
+
+for (const status of [408, 425, 429]) {
+  test(`watch retries HTTP ${status} and emits the recovered snapshot`, async () => {
+    const agent = fakeAgent()
+    let indexed = 0
+    const provider = registryWith(async function availabilityWatch(
+      request: Request
+    ): Promise<Response> {
+      if (new URL(request.url).searchParams.has("index")) {
+        indexed += 1
+        if (indexed === 1) return new Response(null, { status })
+      }
+      return agent.fetch(request)
+    })
+    const watcher = await provider.watch(background(), "orders")
+    const current = instance("recovered")
+    try {
+      await provider.register(background(), current)
+      expect(await watcher.next(background())).toEqual([current])
+      expect(indexed).toBeGreaterThanOrEqual(2)
+    } finally {
+      await watcher.stop(background())
+      await provider.deregister(background(), current)
+    }
+  })
+}
+
+test("watch rejects HTTP 403 without retrying the blocking query", async () => {
+  let indexed = 0
+  const provider = registryWith(async function forbiddenWatch(request: Request): Promise<Response> {
+    if (new URL(request.url).searchParams.has("index")) {
+      indexed += 1
+      return new Response(null, { status: 403 })
+    }
+    return Response.json([], { headers: { "X-Consul-Index": "1" } })
+  })
+  const watcher = await provider.watch(background(), "orders")
+  await expect(watcher.next(background())).rejects.toMatchObject({
+    code: "GO_LIKE_CONSUL_HTTP",
+    status: 403
+  })
+  expect(indexed).toBe(1)
+  await watcher.stop(background())
+})
+
+test("watch clamps a zero Consul index to one on the next blocking queries", async () => {
+  const indexes: string[] = []
+  const provider = registryWith(async function zeroIndexWatch(request: Request): Promise<Response> {
+    const index = new URL(request.url).searchParams.get("index")
+    if (index === null) {
+      return Response.json([], { headers: { "X-Consul-Index": "0" } })
+    }
+    indexes.push(index)
+    if (indexes.length < 2) {
+      return Response.json([], { headers: { "X-Consul-Index": "0" } })
+    }
+    return new Promise<Response>(
+      /** Retains the final blocking query until watcher ownership is stopped. */
+      function blocked(_resolve, reject): void {
+        request.signal.addEventListener(
+          "abort",
+          /** Rejects with the exact watcher stop cause. */
+          function aborted(): void {
+            reject(request.signal.reason)
+          },
+          { once: true }
+        )
+      }
+    )
+  })
+  const watcher = await provider.watch(background(), "orders")
+  try {
+    await eventually(() => indexes.length >= 2)
+    expect(indexes.slice(0, 2)).toEqual(["1", "1"])
+  } finally {
+    await watcher.stop(background())
+  }
+})

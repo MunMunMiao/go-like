@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test"
 
 import { newNotificationEvents, notificationReceiptCodec } from "../src/events"
 import { newNotificationHandler } from "../src/http"
-import { newMemoryNotificationProvider } from "../src/provider"
+import { newMemoryNotificationProvider, type NotificationProvider } from "../src/provider"
 import { newDeliverNotification, validateNotification } from "../src/service"
 
 describe("notification delivery", () => {
@@ -108,6 +108,27 @@ describe("notification delivery", () => {
       })
     ).resolves.toMatchObject({ status: "accepted" })
     expect(provider.attemptCount(background(), "message-retry")).toBe(3)
+  })
+
+  test("rejects a permanent provider failure after a single attempt", async () => {
+    let attempts = 0
+    const provider: NotificationProvider = Object.freeze({
+      send: async () => {
+        attempts += 1
+        throw new Error("provider unavailable")
+      },
+      attemptCount: () => attempts
+    })
+    const deliver = newDeliverNotification(provider)
+    await expect(
+      deliver(background(), {
+        messageId: "message-permanent",
+        channel: "email",
+        destination: "ops@example.test",
+        body: "alert"
+      })
+    ).rejects.toThrow("provider unavailable")
+    expect(provider.attemptCount(background(), "message-permanent")).toBe(1)
   })
 
   test("returns one receipt for exact replay and rejects changed content", async () => {

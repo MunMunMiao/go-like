@@ -1,0 +1,6 @@
+{
+  "method": "GET",
+  "path": "/v1/inventory/mug",
+  "status": 200,
+  "json": { "sku": "mug", "available": 100 }
+}

@@ -1,0 +1,7 @@
+{
+  "method": "POST",
+  "path": "/v1/pick-tasks/wave-1/lease",
+  "body": { "workerId": "picker-1", "leaseMs": 60000 },
+  "status": 201,
+  "json": { "taskId": "wave-1", "workerId": "picker-1", "fencingToken": 1 }
+}

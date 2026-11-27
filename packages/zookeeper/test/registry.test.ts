@@ -328,6 +328,30 @@ test("registration recovery retries transient sessions and reports diagnostics b
   await subject.deregister(background(), value)
 })
 
+test("registration recovery rebuilds the session after SESSION_EXPIRED instead of terminating", async () => {
+  const zookeeper = fakeZookeeper()
+  let terminalNotifications = 0
+  const subject = newZookeeperRegistry({
+    address: "fake:2181",
+    client: zookeeper.factory,
+    retryInitialMs: 2,
+    retryMaximumMs: 10,
+    reconcileIntervalMs: 100,
+    onRegistrationError(): void {
+      terminalNotifications += 1
+    }
+  })
+  const value = fixture("initial", "session-expired-recovery")
+  await subject.register(background(), value)
+  zookeeper.failNext("connect", -112)
+  zookeeper.expireSessions()
+  await eventually(async function recovered(): Promise<void> {
+    expect(await subject.getService(background(), value.name)).toEqual([value])
+  })
+  expect(terminalNotifications).toBe(0)
+  await subject.deregister(background(), value)
+})
+
 test("registration recovery doubles the backoff after a retryable connect failure", async () => {
   const zookeeper = fakeZookeeper()
   let connects = 0

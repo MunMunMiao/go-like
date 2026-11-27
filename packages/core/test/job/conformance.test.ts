@@ -23,6 +23,19 @@ for (const entry of queueCases) {
   })
 }
 
+test("publishes the canonical job queue conformance inventory", () => {
+  expect(queueCases.map((entry) => entry.name)).toEqual([
+    "handler sees the name payload attempt and id",
+    "an unfinished id is not enqueued twice",
+    "retries follow the attempt count and backoff",
+    "an unknown name and a permanent error are not retried",
+    "a handler failure does not stop the worker",
+    "concurrency bounds active runs",
+    "stop drains or times out and a second start is rejected",
+    "invalid enqueue is rejected before a handler runs"
+  ])
+})
+
 for (const entry of scheduleConformance(() => newIntervalSchedule(1_000))) {
   test(entry.name, async () => {
     await entry.run()
@@ -595,4 +608,49 @@ test("a provider bounded-rejection error is not the suite bound", async () => {
     (error: unknown) => error
   )
   expect(failure).toBe(provider)
+})
+
+test("a failing handler stops after the declared attempts instead of running once more", async () => {
+  const queue = newMemoryJobQueue<{ readonly n: number }>("attempt-budget")
+  const runs: number[] = []
+  const server = queue.worker({
+    work(_ctx, job) {
+      runs.push(job.payload.n)
+      if (job.payload.n > 0) throw new Error("fail")
+    }
+  })
+  const running = server.start(background())
+  void running.catch(() => {})
+  try {
+    for (const attempts of [1, 3]) {
+      const id = `budget-${attempts}`
+      await queue.enqueue(
+        background(),
+        "work",
+        { n: attempts },
+        { id, attempts, backoff: { type: "fixed", delayMs: 0 } }
+      )
+      const started = Date.now()
+      while (runs.filter((n) => n === attempts).length < attempts) {
+        if (Date.now() - started > 1_000) throw new Error(`attempt budget ${attempts} did not run`)
+        await sleep(5)
+      }
+      await sleep(30)
+      const failed = runs.filter((n) => n === attempts)
+      expect(failed).toEqual(Array.from({ length: attempts }, () => attempts))
+      const sentinel = -attempts
+      await queue.enqueue(background(), "work", { n: sentinel }, { id, attempts: 1 })
+      const followUp = Date.now()
+      while (!runs.includes(sentinel)) {
+        if (Date.now() - followUp > 1_000) {
+          throw new Error(`attempt budget ${attempts} did not finish`)
+        }
+        await sleep(5)
+      }
+      expect(runs.filter((n) => n === attempts)).toEqual(failed)
+    }
+  } finally {
+    await server.stop(background())
+    await running
+  }
 })

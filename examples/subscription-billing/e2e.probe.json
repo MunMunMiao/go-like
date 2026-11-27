@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/v1/subscription-changes",
+  "body": {
+    "requestId": "change-1",
+    "subscriptionId": "subscription-1",
+    "oldUnitPriceCents": 1000,
+    "newUnitPriceCents": 2000,
+    "quantity": 1,
+    "periodStart": 0,
+    "periodEnd": 100,
+    "changedAt": 25
+  },
+  "status": 201,
+  "json": {
+    "subscriptionId": "subscription-1",
+    "amountCents": 750,
+    "remainingMilliseconds": 75,
+    "periodMilliseconds": 100
+  }
+}

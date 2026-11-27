@@ -2,6 +2,14 @@ import { expect, test } from "bun:test"
 
 import type { Cache } from "../../src/cache/index"
 import { cacheConformance } from "../../src/cache/testing"
+import type { ConformanceCase } from "../../src/testing/case"
+import {
+  expectEveryOperationBounded,
+  expectSlowOperationAllowed,
+  operationGate,
+  type DelayFirstCall,
+  type OperationGate
+} from "../support/hung-operations"
 import { cachePair, testBackend, testCache, testClock } from "./helpers"
 
 interface Faults {
@@ -307,3 +315,94 @@ test("shared conformance bounds stale visibility and preserves failures", async 
     .catch((error: unknown) => error)
   expect(cleanup).toBe(cleanupDelete)
 })
+
+/** Wraps one valid test Cache so the operation chosen by the gate never settles. */
+function gatedCache(base: Cache, gate: OperationGate): Cache {
+  return {
+    get: (ctx, key) => gate.next() ?? base.get(ctx, key),
+    put: (ctx, key, value, ...options) => gate.next() ?? base.put(ctx, key, value, ...options),
+    delete: (ctx, key) => gate.next() ?? base.delete(ctx, key),
+    string: () => base.string()
+  }
+}
+
+/** Builds a deterministic-clock TTL suite with shared clients whose Cache operations all count in one gate. */
+function gatedTtlSuite(
+  gate: OperationGate,
+  convergenceTimeoutMs: number
+): readonly ConformanceCase[] {
+  const clock = testClock()
+  return cacheConformance({
+    createCache: () => gatedCache(testCache(testBackend(), true, clock), gate),
+    createSharedCaches: () => {
+      const backend = testBackend()
+      return cachePair(
+        gatedCache(testCache(backend, true, clock), gate),
+        gatedCache(testCache(backend, true, clock), gate)
+      )
+    },
+    advanceTime(milliseconds: number): void {
+      clock.advance(milliseconds)
+    },
+    convergenceTimeoutMs,
+    ttlMs: 20
+  })
+}
+
+const StableNameCase = "string returns one stable provider name"
+
+for (const { name } of gatedTtlSuite(operationGate(0), 1_000)) {
+  if (name === StableNameCase) {
+    // Nothing to hang here. Pin that, so a case that later gains operations cannot slip past.
+    test("the stable-name case issues no Cache operation", async () => {
+      const gate = operationGate(0)
+      const entry = gatedTtlSuite(gate, 1_000).find((candidate) => candidate.name === name)
+      if (entry === undefined) throw new Error(`missing conformance case: ${name}`)
+      await entry.run()
+      expect(gate.count()).toBe(0)
+    })
+    continue
+  }
+  test(
+    `a hung operation fails the case with DeadlineExceeded for a TTL provider: ${name}`,
+    () => expectEveryOperationBounded(gatedTtlSuite, name),
+    3_000
+  )
+}
+
+/** Builds a suite for a provider without TTL support whose Cache operations all count in one gate. */
+function gatedTtlDisabledSuite(
+  gate: OperationGate,
+  convergenceTimeoutMs: number
+): readonly ConformanceCase[] {
+  return cacheConformance({
+    createCache: () => gatedCache(testCache(testBackend(), false), gate),
+    convergenceTimeoutMs
+  })
+}
+
+test(
+  "a hung unsupported ttl put fails the case with DeadlineExceeded instead of counting as a rejection",
+  () => expectEveryOperationBounded(gatedTtlDisabledSuite, "ttl is explicit and expiry is a miss"),
+  3_000
+)
+
+/** Wraps one valid test Cache so its first operation is slow. */
+function slowCache(base: Cache, slow: DelayFirstCall): Cache {
+  return {
+    get: (ctx, key) => slow(() => base.get(ctx, key)),
+    put: (ctx, key, value, ...options) => slow(() => base.put(ctx, key, value, ...options)),
+    delete: (ctx, key) => slow(() => base.delete(ctx, key)),
+    string: () => base.string()
+  }
+}
+
+test("a slow operation passes under a larger convergenceTimeoutMs", () =>
+  expectSlowOperationAllowed(
+    (slow, convergenceTimeoutMs) =>
+      cacheConformance({
+        createCache: () => slowCache(testCache(testBackend(), false), slow),
+        convergenceTimeoutMs
+      }),
+    "get put and delete preserve byte ownership"
+  ))

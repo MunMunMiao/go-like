@@ -8,7 +8,6 @@
   "typings": "src/index.ts",
   "sideEffects": false,
   "publishConfig": {
-    "directory": "dist",
     "access": "public"
   },
   "files": [
@@ -20,6 +19,7 @@
     "./config": "./src/config/index.ts"
   },
   "scripts": {
+    "prepublishOnly": "echo 'Publish through scripts/release.ts, never from a package directory. See RELEASING.md.' >&2 && exit 1",
     "build": "bun x --bun tsdown --config-loader native",
     "typecheck": "tsc -p tsconfig.test.json --pretty false",
     "test:unit": "bun test --isolate --no-orphans test/**/*.test.ts",

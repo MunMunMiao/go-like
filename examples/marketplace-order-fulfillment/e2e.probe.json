@@ -1,0 +1,14 @@
+{
+  "method": "POST",
+  "path": "/v1/fulfillment-events",
+  "body": {
+    "eventId": "event-1",
+    "orderId": "order-1",
+    "action": "reserveInventory"
+  },
+  "status": 200,
+  "json": {
+    "orderId": "order-1",
+    "stage": "inventoryReserved"
+  }
+}

@@ -17,9 +17,8 @@ GitHub private vulnerability reporting 是否可用由仓库外部设置决定�
 维护者完成初步确认前不会公开漏洞细节。修复和披露时间取决于影响范围、兼容性与发布验证结果，不作未经核实的固定
 时限承诺。
 
-## 未来发布边界
+## 发布边界
 
-仓库当前不包含 npm 发布 workflow；源码与 workflow 不得保存 npm token。推送源码和 CI 验证成功不代表任何包已经发布。
+CI 暂存只通过 [release.yml](.github/workflows/release.yml) 与 `scripts/release.ts` 进行，流程见 [RELEASING.md](RELEASING.md) 与 [ADR 0010](research/adr/0010-release-process.md)。源码与 workflow 不得保存 npm token。工作流使用 OIDC 可信发布，只能把候选包放进 npm 暂存区；包是否公开，由维护者用 2FA 在 npmjs.com 或 CLI 批准。首次建包与最终批准是维护者的手工操作，首次建包会产生公开的占位版本 `0.0.0-stage`。
 
-未来若启用 npm 发布，必须通过独立变更定义并验证版本、首次建包、失败恢复和 tag 策略；发布凭据应使用受保护环境与
-短期授权或 trusted publishing，不得在仓库或 workflow 中保存长期 token。
+仓库当前没有任何包已发布到 npm。推送源码、CI 验证成功、暂存成功都不代表包已公开。首次发布前必须完成 RELEASING.md 的“一次性准备”，包括 npm 组织、可信发布配置、GitHub environment 的标签策略与 tag ruleset。未完成前不要推送 `v*` tag。

@@ -120,6 +120,60 @@ test("stale deregister cannot delete an identical instance taken over by another
   expect(await first.getService(background(), initial.name)).toEqual([])
 })
 
+test("stale deregister keeps an identical instance owned by a restarted Pod with the same name", async () => {
+  const api = fakeKubernetes()
+  const client = newKubernetesClient({ fetch: api.fetch, address: ApiAddress })
+  const common = {
+    namespace: "go-like-test",
+    retryInitialMs: 1,
+    retryMaximumMs: 4
+  } as const
+  const previous = newKubernetesRegistry(client, {
+    ...common,
+    owner: { name: "orders-pod", uid: "uid-old" }
+  })
+  const current = newKubernetesRegistry(client, {
+    ...common,
+    owner: { name: "orders-pod", uid: "uid-new" }
+  })
+  const initial = instance("initial")
+
+  await previous.register(background(), initial)
+  await current.register(background(), initial)
+  await previous.deregister(background(), initial)
+  expect(await current.getService(background(), initial.name)).toEqual([initial])
+  await current.deregister(background(), initial)
+  expect(await current.getService(background(), initial.name)).toEqual([])
+})
+
+test("register rejects a readback whose Pod owner uid differs from the requested owner", async () => {
+  const api = fakeKubernetes()
+  const value = opened(
+    async (request) => {
+      const response = await api.fetch(request)
+      if (request.method !== "POST" || response.status !== 201) return response
+      const body = (await response.json()) as Record<string, unknown>
+      const metadata = body.metadata as Record<string, unknown>
+      const references = metadata.ownerReferences as readonly Record<string, unknown>[]
+      const reference = references[0]
+      if (reference === undefined) throw new Error("readback fixture omitted the owner reference")
+      metadata.ownerReferences = [{ ...reference, uid: "uid-other" }]
+      return Response.json(body, { status: 201 })
+    },
+    {
+      namespace: "go-like-test",
+      retryInitialMs: 1,
+      retryMaximumMs: 4,
+      owner: { name: "orders-pod", uid: "uid-old" }
+    }
+  )
+
+  await expect(value.register(background(), instance("initial"))).rejects.toMatchObject({
+    code: "GO_LIKE_REGISTRY_PROTOCOL",
+    message: "Kubernetes registration response did not confirm the requested instance"
+  })
+})
+
 test("registration rejects foreign collision and malformed input before mutation", async () => {
   const api = fakeKubernetes()
   const value = registry(api)
@@ -698,4 +752,145 @@ test("registration timeout rejects a held exact read without retrying after its 
   )
   await expect(value.register(background(), instance("initial"))).rejects.toBe(deadlineExceeded)
   expect(requests).toBe(1)
+})
+
+test("registration waits the initial retry delay and then the doubled delay between conflicted creates", async () => {
+  const api = fakeKubernetes()
+  const retryInitialMs = 200
+  const mutateAt: number[] = []
+  let conflicts = 0
+  const value = opened(
+    async (request) => {
+      if (request.method === "POST") {
+        mutateAt.push(performance.now())
+        conflicts += 1
+        if (conflicts <= 2) {
+          return Response.json(
+            {
+              apiVersion: "v1",
+              kind: "Status",
+              status: "Failure",
+              reason: "Conflict",
+              code: 409
+            },
+            { status: 409 }
+          )
+        }
+      }
+      return api.fetch(request)
+    },
+    {
+      namespace: "go-like-test",
+      retryInitialMs,
+      retryMaximumMs: retryInitialMs * 4
+    }
+  )
+  const registered = instance("backoff")
+  expect(await value.register(background(), registered)).toBeUndefined()
+  expect(await value.getService(background(), registered.name)).toEqual([registered])
+  expect(mutateAt).toHaveLength(3)
+  const first = mutateAt[0]
+  const second = mutateAt[1]
+  const third = mutateAt[2]
+  if (first === undefined || second === undefined || third === undefined) {
+    throw new Error("registration did not record three create attempts")
+  }
+  expect(second - first).toBeGreaterThanOrEqual(retryInitialMs)
+  expect(third - second).toBeGreaterThanOrEqual(retryInitialMs * 2)
+})
+
+test("caller cancellation rejects registration during conflict backoff before another mutation", async () => {
+  const api = fakeKubernetes()
+  const failure = new Error("registration backoff canceled")
+  const [ctx, cancel] = withCancelCause(background())
+  let mutations = 0
+  const value = opened(
+    async (request) => {
+      if (request.method === "POST") {
+        mutations += 1
+        if (mutations === 1) {
+          setTimeout(() => {
+            cancel(failure)
+          }, 0)
+          return Response.json(
+            {
+              apiVersion: "v1",
+              kind: "Status",
+              status: "Failure",
+              reason: "Conflict",
+              code: 409
+            },
+            { status: 409 }
+          )
+        }
+      }
+      return api.fetch(request)
+    },
+    {
+      namespace: "go-like-test",
+      retryInitialMs: 5_000,
+      retryMaximumMs: 5_000,
+      timeoutMs: 8_000
+    }
+  )
+  const registered = instance("canceled-backoff")
+  await expect(value.register(ctx, registered)).rejects.toBe(failure)
+  expect(mutations).toBe(1)
+  expect(await value.getService(background(), registered.name)).toEqual([])
+})
+
+test("watch doubles the retry delay and then keeps waiting retryMaximumMs", async () => {
+  const api = fakeKubernetes()
+  const retryInitialMs = 40
+  const retryMaximumMs = 160
+  const watchedAt: number[] = []
+  let watches = 0
+  const value = opened(
+    async (request) => {
+      if (new URL(request.url).searchParams.get("watch") !== "true") return api.fetch(request)
+      watches += 1
+      watchedAt.push(performance.now())
+      if (watches === 1) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller): void {
+              controller.close()
+            }
+          })
+        )
+      }
+      return new Response(null, { status: 500 })
+    },
+    { namespace: "go-like-test", retryInitialMs, retryMaximumMs }
+  )
+  const watcher = await value.watch(background(), "orders")
+  try {
+    const deadline = Date.now() + 8_000
+    while (watchedAt.length < 6 && Date.now() < deadline) await Bun.sleep(5)
+    const started = watchedAt[1]
+    const doubled = watchedAt[2]
+    const quadrupled = watchedAt[3]
+    const capped = watchedAt[4]
+    const held = watchedAt[5]
+    if (
+      started === undefined ||
+      doubled === undefined ||
+      quadrupled === undefined ||
+      capped === undefined ||
+      held === undefined
+    ) {
+      throw new Error("watch did not record five retryable attempts")
+    }
+    expect(doubled - started).toBeGreaterThanOrEqual(retryInitialMs - 10)
+    expect(quadrupled - doubled).toBeGreaterThanOrEqual(retryInitialMs * 2 - 20)
+    expect(capped - quadrupled).toBeGreaterThanOrEqual(retryMaximumMs * 0.9)
+    expect(held - capped).toBeGreaterThanOrEqual(retryMaximumMs - 40)
+    const cappedDeadline = Date.now() + 8_000
+    while (watchedAt.length < 11 && Date.now() < cappedDeadline) await Bun.sleep(5)
+    if (watchedAt.length < 11) {
+      throw new Error("watch retry delay did not stay capped at retryMaximumMs")
+    }
+  } finally {
+    await watcher.stop(background())
+  }
 })

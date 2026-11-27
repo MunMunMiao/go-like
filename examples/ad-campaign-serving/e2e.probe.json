@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/v1/ads:serve",
+  "body": {
+    "requestId": "demo-1",
+    "placement": "home",
+    "audienceSegment": "sports"
+  },
+  "status": 200,
+  "json": {
+    "campaignId": "campaign-demo",
+    "chargedMinor": 30,
+    "remainingBudgetMinor": 2970,
+    "creative": "<ad>go-like Sports</ad>"
+  }
+}

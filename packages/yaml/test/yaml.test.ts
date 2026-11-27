@@ -56,6 +56,17 @@ service:
     expect(() => decodeYaml(input, "memory")).toThrow()
   })
 
+  test.each([
+    ["a nested object", "a:\n  b: 9007199254740992\n"],
+    ["a nested array", "a: [9007199254740992]\n"],
+    ["an array of objects", "a:\n  b:\n    - c: 9007199254740992\n"]
+  ])("rejects an unsafe integer inside %s", (_name, input) => {
+    expect(() => decodeYaml(input, "memory")).toThrow(TypeError)
+    expect(() => decodeYaml(input, "memory")).toThrow(
+      "YAML configuration contains an integer outside the safe number range"
+    )
+  })
+
   test("rejects an origin that cannot name the document", () => {
     expect(() => decodeYaml("one: 1\n", "")).toThrow("origin")
     expect(() => decodeYaml("one: 1\n", "\ud800")).toThrow("origin")

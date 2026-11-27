@@ -37,6 +37,33 @@ describe("subscription billing", () => {
     ).toBe(-667)
   })
 
+  test("rounds an exact half adjustment away from zero", () => {
+    const change = newChangeSubscription(newMemoryBillingAdjustmentRepository())
+    const half = {
+      subscriptionId: "subscription-1",
+      quantity: 1,
+      periodStart: 0,
+      periodEnd: 2,
+      changedAt: 1
+    }
+    expect(
+      change(background(), {
+        ...half,
+        requestId: "half-charge",
+        oldUnitPriceCents: 0,
+        newUnitPriceCents: 1
+      }).amountCents
+    ).toBe(1)
+    expect(
+      change(background(), {
+        ...half,
+        requestId: "half-refund",
+        oldUnitPriceCents: 1,
+        newUnitPriceCents: 0
+      }).amountCents
+    ).toBe(-1)
+  })
+
   test("rejects invalid subscription boundaries and covers deterministic rounding cases", () => {
     const change = newChangeSubscription(newMemoryBillingAdjustmentRepository())
     const valid = {

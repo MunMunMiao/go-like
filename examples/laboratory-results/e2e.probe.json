@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/v1/laboratory-results",
+  "headers": { "x-encounter-id": "encounter-1" },
+  "body": {
+    "resultId": "result-demo",
+    "encounterId": "encounter-1",
+    "patientId": "patient-1",
+    "orderingClinicianId": "clinician-1",
+    "testCode": "HB",
+    "value": "13.5"
+  },
+  "status": 202,
+  "json": { "resultId": "result-demo", "encounterId": "encounter-1", "status": "accepted" }
+}

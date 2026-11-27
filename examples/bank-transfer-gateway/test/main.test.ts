@@ -29,6 +29,23 @@ describe("bank transfer gateway", () => {
     expect(quote).toMatchObject({ rail: "domestic", feeMinor: 25, settlementBusinessDays: 0 })
   })
 
+  test("prefers domestic clearing over SEPA for a same-country EUR transfer", () => {
+    const quote = quoteTransfer()(background(), {
+      requestId: "domestic-eur-1",
+      sourceCountry: "DE",
+      beneficiaryCountry: "DE",
+      currency: "EUR",
+      amountMinor: 50_000,
+      beneficiaryBic: null
+    })
+    expect(quote).toEqual({
+      requestId: "domestic-eur-1",
+      rail: "domestic",
+      feeMinor: 25,
+      settlementBusinessDays: 0
+    })
+  })
+
   test("uses SEPA only when both countries participate and the currency is EUR", () => {
     const quote = quoteTransfer()(background(), {
       requestId: "sepa-1",

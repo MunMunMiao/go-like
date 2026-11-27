@@ -1,0 +1,19 @@
+{
+  "method": "POST",
+  "path": "/v1/risk-assessments",
+  "body": {
+    "transactionId": "demo-1",
+    "accountId": "account-1",
+    "amountMinor": 120000,
+    "country": "DE",
+    "homeCountry": "DE",
+    "deviceTrusted": true
+  },
+  "status": 200,
+  "json": {
+    "transactionId": "demo-1",
+    "score": 55,
+    "decision": "review",
+    "reasons": ["high_amount", "velocity_spike"]
+  }
+}

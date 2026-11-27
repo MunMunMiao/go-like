@@ -30,7 +30,7 @@ bun install --frozen-lockfile
 bun run verify
 ```
 
-`bun run verify` 按这个顺序运行 `test:protobuf`、`fmt:check`、`lint:check`、`typecheck`、`build` 和 `test:unit:coverage`。覆盖率阶段运行每个根和 workspace 的覆盖率脚本，并以 `coverage:verify` 结束。`examples/payments-ledger` 是单元范围的例外，它的覆盖率脚本还会运行 PostgreSQL 和 NATS 场景，因此需要 Docker。
+`bun run verify` 按这个顺序运行 `test:protobuf`、`fmt:check`、`lint:check`、`typecheck`、`build`、`release:check` 和 `test:unit:coverage`。覆盖率阶段运行每个根和 workspace 的覆盖率脚本，并以 `coverage:verify` 结束。`examples/payments-ledger` 是单元范围的例外，它的覆盖率脚本还会运行 PostgreSQL 和 NATS 场景，因此需要 Docker。
 
 `fmt` 修复格式。`lint` 应用安全的 Oxlint 修复，格式化结果，并且只有零 warning 时才成功：
 
@@ -47,6 +47,7 @@ bun run fmt:check
 bun run lint:check
 bun run typecheck
 bun run build
+bun run release:check
 bun run test:unit
 bun run test:unit:coverage
 bun run test:parallel

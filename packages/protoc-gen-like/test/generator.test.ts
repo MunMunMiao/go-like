@@ -83,6 +83,13 @@ async function writeGeneratedFiles(
   }
 }
 
+test("generates one like file for each proto that declares services", () => {
+  const response = protocGenLike.run(descriptorRequest())
+
+  expect(response.error).toBe("")
+  expect(response.file.map((file) => file.name)).toEqual(["acme/order_like.ts"])
+})
+
 test("generated glue registers handlers and preserves RPC behavior", async () => {
   const request = descriptorRequest()
   const response = protocGenLike.run(request)

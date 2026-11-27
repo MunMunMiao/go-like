@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/v1/arrival-predictions",
+  "body": {
+    "stopId": "stop-demo",
+    "vehicleId": "bus-7",
+    "observedAt": 1700000000000,
+    "arrivalAt": 1700000300000
+  },
+  "status": 201,
+  "json": {
+    "stopId": "stop-demo",
+    "vehicleId": "bus-7"
+  }
+}

@@ -103,4 +103,20 @@ describe("mDNS construction options", () => {
     }
     expect(() => mdnsOptions(invalid)).toThrow(TypeError)
   })
+
+  test("rejects during construction a domain whose worst-case owner name exceeds 255 encoded bytes", () => {
+    // Two 55-byte owner labels plus three 47-byte labels encode to 257 bytes.
+    const label = "a".repeat(47)
+    const name = `${label}.${label}.${label}`
+
+    expect(() => domain(name)).toThrow(RangeError)
+    expect(() => domain(name)).toThrow("encoded DNS name exceeds 255 bytes")
+  })
+
+  test("accepts a domain whose worst-case owner name encodes to exactly 255 bytes", () => {
+    // Two 55-byte owner labels plus labels of 47, 47, and 45 encode to 255 bytes.
+    const name = `${"a".repeat(47)}.${"b".repeat(47)}.${"c".repeat(45)}`
+
+    expect(mdnsOptions(domain(name)).domain).toBe(`${name}.`)
+  })
 })

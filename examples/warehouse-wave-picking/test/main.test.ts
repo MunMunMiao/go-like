@@ -133,6 +133,45 @@ describe("warehouse wave picking", () => {
     ).toThrow("stale fencing token")
   })
 
+  test("rejects leasing a completed pick task with HTTP 409", async () => {
+    const repository = newMemoryPickTaskRepository({ taskIds: ["task-1"] })
+    const acquire = newAcquirePickLease(repository, () => 1_000)
+    const complete = newCompletePickTask(repository, () => 1_000)
+    const lease = acquire(background(), { taskId: "task-1", workerId: "worker-1", leaseMs: 500 })
+    expect(
+      complete(background(), {
+        taskId: "task-1",
+        workerId: "worker-1",
+        fencingToken: lease.fencingToken
+      }).status
+    ).toBe("completed")
+
+    expect(() =>
+      acquire(background(), { taskId: "task-1", workerId: "worker-2", leaseMs: 500 })
+    ).toThrow("pick task already completed")
+    expect(repository.get(background(), "task-1")).toMatchObject({
+      status: "completed",
+      workerId: "worker-1",
+      fencingToken: lease.fencingToken
+    })
+
+    const rejected = await newWarehousePickingHandler(
+      acquire,
+      complete
+    )(
+      new Request("https://example.test/v1/pick-tasks/task-1/lease", {
+        method: "POST",
+        body: JSON.stringify({ workerId: "worker-2", leaseMs: 500 }),
+        headers: { "content-type": "application/json" }
+      })
+    )
+    expect(rejected.status).toBe(409)
+    expect(await rejected.json()).toEqual({
+      code: "pick_task_rejected",
+      message: "pick task already completed"
+    })
+  })
+
   test("maps malformed and domain failures through the standard Fetch handler", async () => {
     const repository = newMemoryPickTaskRepository({ taskIds: ["task-1"] })
     const handler = newWarehousePickingHandler(

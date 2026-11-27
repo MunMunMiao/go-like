@@ -26,6 +26,36 @@ describe("marketplace fulfillment", () => {
     )
   })
 
+  test("cancels a placed order before any fulfillment step", () => {
+    const apply = newApplyFulfillmentEvent(newMemoryFulfillmentRepository())
+    expect(apply(background(), { eventId: "c1", orderId: "placed", action: "cancel" }).stage).toBe(
+      "canceled"
+    )
+  })
+
+  test("cancels an order after inventory is reserved and before payment is captured", () => {
+    const apply = newApplyFulfillmentEvent(newMemoryFulfillmentRepository())
+    expect(
+      apply(background(), { eventId: "r1", orderId: "reserved", action: "reserveInventory" }).stage
+    ).toBe("inventoryReserved")
+    expect(
+      apply(background(), { eventId: "r2", orderId: "reserved", action: "cancel" }).stage
+    ).toBe("canceled")
+  })
+
+  test("cancels an order after payment is captured and before it ships", () => {
+    const apply = newApplyFulfillmentEvent(newMemoryFulfillmentRepository())
+    expect(
+      apply(background(), { eventId: "p1", orderId: "paid", action: "reserveInventory" }).stage
+    ).toBe("inventoryReserved")
+    expect(
+      apply(background(), { eventId: "p2", orderId: "paid", action: "capturePayment" }).stage
+    ).toBe("paymentCaptured")
+    expect(apply(background(), { eventId: "p3", orderId: "paid", action: "cancel" }).stage).toBe(
+      "canceled"
+    )
+  })
+
   test("deduplicates redelivery and rejects conflicting event identities", () => {
     const apply = newApplyFulfillmentEvent(newMemoryFulfillmentRepository())
     const command: FulfillmentCommand = Object.freeze({

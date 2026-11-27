@@ -15,7 +15,6 @@
   },
   "preferUnplugged": true,
   "publishConfig": {
-    "directory": "dist",
     "access": "public"
   },
   "files": [
@@ -25,6 +24,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "prepublishOnly": "echo 'Publish through scripts/release.ts, never from a package directory. See RELEASING.md.' >&2 && exit 1",
     "build": "bun x --bun tsdown --config-loader native && bun build ./bin/protoc-gen-like.ts --target=node --format=cjs --packages=external --outfile=dist/bin/protoc-gen-like.cjs && chmod +x dist/bin/protoc-gen-like.cjs",
     "typecheck": "tsc -p tsconfig.test.json --pretty false",
     "test:unit": "bun test --isolate --no-orphans test/*.test.ts",

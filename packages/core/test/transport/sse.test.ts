@@ -201,3 +201,27 @@ test("keeps bytes that follow a complete line in the same chunk", async () => {
   await parseLine(encoder.encode("ld\n\n"))
   expect(messages).toEqual(["hello", "world"])
 })
+
+test("accepts an SSE line that equals maxBufferSize and rejects one extra byte", async () => {
+  const lines: string[] = []
+  const parseExact = createLineParser(
+    function onLine(line: Uint8Array): void {
+      lines.push(decoder.decode(line))
+    },
+    { maxBufferSize: 4 }
+  )
+  await parseExact(encoder.encode("1234\n"))
+  expect(lines).toEqual(["1234"])
+
+  const parseOver = createLineParser(function ignore(): void {}, { maxBufferSize: 4 })
+  await expect(parseOver(encoder.encode("12345\n"))).rejects.toBeInstanceOf(SSEParserLimitError)
+})
+
+test("accepts SSE data that equals maxBufferSize and rejects one extra byte", async () => {
+  const exact = await parseEvents("data: abc\n\n", { messageLimit: 4 })
+  expect(exact.messages).toEqual([{ id: "", event: "", data: "abc" }])
+
+  await expect(parseEvents("data: abcd\n\n", { messageLimit: 4 })).rejects.toBeInstanceOf(
+    SSEParserLimitError
+  )
+})
