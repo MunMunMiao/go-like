@@ -4,7 +4,7 @@ go-like 插座与插头
 
 go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
 
-# 一个 *core* 做插座，**插头**接入一切第三方
+# 一个 _core_ 做插座，**插头**接入一切第三方
 
 参照 go-micro、kratos、go-zero 的做法：`@go-like/core` 自研生命周期、传输、RPC、Web、注册发现、配置、缓存、存储、消息、任务、健康、韧性和观测这些概念，不带任何第三方运行时依赖。consul、etcd、OpenTelemetry、pino、NATS、Redis、BullMQ 等全部做成插头包，插头只实现插座，不改动调用点。
 
@@ -25,18 +25,23 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
 - **core 只放四类代码**
 
   插座（接口）、只依赖插座的机制、不需要外部系统的参考实现（memory、interval、W3C、Fetch 拨号），以及 `./node`、`./web/bun` 这类运行时绑定。
+
 - **插头按生态命名，一个插座一个子路径**
 
   `@go-like/etcd/registry`、`/config`、`/store` 共用一个协议客户端。插头 peer 依赖 core，插头之间不互相依赖。
+
 - **埋点由 core 负责**
 
   每个工作单元在 core 里统一产生 span、指标和完成日志；插头只实现 `LogHandler`、`TracerProvider`、`MeterProvider`、`Propagator`，消息与任务插头调用 core 的 kit。
+
 - **生命周期分三层**
 
   telemetry 最外层，最先接纳最后排空；resources 中间层，逐个启动并等到可用；server 最内层并发启停。
+
 - **显式 Context 优先**
 
   所有入口 ctx 在前，没有全局注册。OTel 的隐式上下文只被桥接，入站与后台单元一律作为新 trace 的根。
+
 - **没有当前消费者就不进公共面**
 
   每个新入口都要有仓库里的现成消费者。之后新增子路径不算破坏性变更，删除才算，所以首发前尽量少。
@@ -54,6 +59,7 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
 - [`.`](#api)应用入口可移植26 个导出
 
   应用 API：用 \`newApp\` 加一组选项构建一个一次性运行的 App，由它按 telemetry、resources、server 三个有序层级管理启动与停止。
+
 - [`./node`](#api)运行时绑定Node · Bun2 个导出
 
   App 的 Node 兼容运行时绑定：用进程信号停止 App，在 Bun 下经 \`node:process\` 同样可用。
@@ -109,15 +115,19 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   内部同步通信的 Transport 套接字及其用户 API：Transport/Client/Listener 套接字、通用选项与错误分类、 ServiceError 模型、TransportInfo 读取器与类型化的服
 
   `Transport``TransportHandler``Client``Listener``TransportInfo`
+
 - [`./transport/provider`](#api)插头 SDK可移植9 个导出
 
   面向 Transport 实现者的插件 SDK：四个错误工厂、发布服务端 TransportInfo 的 newServerContext， 以及让 Listener 在响应体终止前保持请求 Context 的 obse
+
 - [`./transport/memory`](#api)参考实现可移植2 个导出
 
   进程内的参考 Transport：每个实例拥有私有的地址命名空间（memory://host/path），用于测试与同进程服务装配。
+
 - [`./transport/http`](#api)参考实现可移植7 个导出
 
   基于 Web 标准 Fetch 的 HTTP Transport 参考实现，只能 dial；
+
 - [`./transport/http/node`](#api)运行时绑定Node6 个导出
 
   HTTP Transport 的 Node 运行时绑定（node:http、node:http2、node:tls、node:net、node:crypto），在 Bun 下同样是受支持的监听器；
@@ -145,9 +155,11 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   对外 HTTP 的 Fetch 处理器套接字及其 Context 桥：单参数 Handler 与 hono/elysia/h3 的 \`app.fetch\` 同形，由 /web/node、/web/bun 与插件宿主承载；
 
   `Handler`
+
 - [`./web/node`](#api)运行时绑定Node10 个导出
 
   本入口是 web Handler 的 Node 运行时宿主（node:http、node:stream），公开声明不引用 Node 类型。
+
 - [`./web/bun`](#api)运行时绑定Bun9 个导出
 
   本入口是 web Handler 的 Bun 运行时宿主：以结构方式使用 globalThis.Bun.serve，不依赖 Bun 类型。
@@ -159,9 +171,11 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   服务注册与发现的 socket 与机制：Registrar、Discovery、Watcher、Registry、Selector 及参考选择器、过滤器、快照校验、发现解析器与 selectEndpoint。
 
   `Discovery``Filter``Registrar``Registry``Selector``Watcher`
+
 - [`./registry/provider`](#api)插头 SDK可移植18 个导出
 
   面向 Registry plug 作者的 SDK：错误工厂、共享选项校验、共享替换快照 Watcher、按身份的 FIFO 锁、常驻心跳循环与摘要工具。
+
 - [`./registry/memory`](#api)参考实现可移植3 个导出
 
   进程内的参考 Registry 实现，同时也是静态服务发现：用于测试与单进程应用，没有第三方依赖。
@@ -173,9 +187,11 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   配置的 socket 与机制：ConfigSource、ConfigDecoder、ConfigResolver、文件能力，以及 newConfig（合并、占位符、校验、重载）、对象/环境变量/文件源与 jsonDeco
 
   `StandardSchemaV1``ConfigDecoder``ConfigResolver``ConfigSource``ConfigSourceWatcher``FileCapability``FileWatcher`
+
 - [`./config/provider`](#api)插头 SDK可移植5 个导出
 
   面向 ConfigSource 与 ConfigDecoder plug 作者的 SDK：共享的源 watcher、缺失文档错误工厂与 JSON 值准入校验。
+
 - [`./config/node`](#api)运行时绑定Node1 个导出
 
   Node 运行时绑定：基于 node:fs、node:fs/promises、node:path 与 node:crypto 的 FileCapability。
@@ -195,6 +211,7 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   字节缓存的 socket 与用户 API：\`Cache\` 接口、\`put\` 选项与 \`putOptions\` 解析器。
 
   `Cache`
+
 - [`./cache/memory`](#api)参考实现可移植6 个导出
 
   \`Cache\` 的进程内参考实现：每实例一个 Map、惰性过期、无定时器、无生命周期。
@@ -206,9 +223,11 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   键值记录存储的 socket 与用户 API：\`Store\` CRUD 接口、写/删/列选项函数与 \`StoreConflictError\`。
 
   `Store`
+
 - [`./store/provider`](#api)插头 SDK可移植8 个导出
 
   \`Store\` 插件作者 SDK：选项解析器、冲突错误工厂、键排序与记录快照。
+
 - [`./store/memory`](#api)参考实现可移植6 个导出
 
   \`Store\` 的进程内参考实现：每实例一个 Map、惰性过期、无定时器、无生命周期。
@@ -220,9 +239,11 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   消息代理的 socket 与机制：字节层 \`Broker\`/\`Subscriber\`、类型化 \`Codec\`，以及把一个订阅当作一次性 \`Server\` 的 \`newBrokerServer\` 和给 \`Broker\` 套
 
   `Subscriber``Broker``Codec`
+
 - [`./broker/provider`](#api)插头 SDK可移植7 个导出
 
   \`Broker\` 插件作者 SDK：终止信号旁路、遥测 kit（\`deliver\`、\`publish\`）与共享的校验/快照/事件构造助手。
+
 - [`./broker/memory`](#api)参考实现可移植2 个导出
 
   \`Broker\` 的进程内参考实现：精确主题匹配、每订阅 FIFO、\`native\` 恒为 null，publish 在所有已接纳投递 settle 后才 resolve。
@@ -234,6 +255,7 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   后台作业概念：时间触发的 \`Schedule\` socket、持久队列的 \`JobQueue\` socket，以及拥有定时器、运行、不重叠与诚实排空的 \`newScheduleServer\` 机制， 另含参考时刻表 \`n
 
   `Schedule``JobQueue`
+
 - [`./job/provider`](#api)插头 SDK可移植12 个导出
 
   作业插件作者 SDK：遥测 kit（\`runJob\`、\`enqueue\`、\`dispatchJob\`）、入队/worker 选项与处理函数表的校验解析器、作业错误工厂。
@@ -245,19 +267,23 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
   遥测基座入口：共享值类型、TelemetryLifecycle socket、provider 打包器 \`Telemetry\` 以及语义约定常量。
 
   `TelemetryLifecycle`
+
 - [`./telemetry/provider`](#api)插头 SDK可移植16 个导出
 
   面向 plug 作者的遥测 SDK，应用代码不导入。
+
 - [`./log`](#api)插座+机制可移植12 个导出
 
   日志入口：声明 LogHandler socket，并提供以 Context 为首参的 \`log.\*\` 前端。
 
   `LogHandler`
+
 - [`./trace`](#api)插座+机制可移植14 个导出
 
   追踪入口：声明 Span、TracerProvider 与 Propagator 三个 socket，提供唯一的用户 span API \`inSpan\`，并内置零依赖的 W3C Trace Context 默认传播器。
 
   `Span``TracerProvider``Propagator`
+
 - [`./metric`](#api)插座+机制可移植15 个导出
 
   指标入口：声明 MeterProvider 与 Instrument 两个 socket，并提供不持有 provider 引用的类型化惰性指标句柄。
@@ -276,42 +302,42 @@ go-like · 架构设计 · 2026-11 · 探索性设计，仓库源码未改动
 
 每一行是一个插头入口，每一列是 core 的一个插座。橙点表示该入口导出了实现这个插座的构造函数（来自声明里的 `@fills` 标注）。
 
-| 插头入口 | 生命周期`Server` | Web`Handler` | 注册与发现`Registry` | 配置`ConfigSource` | 配置`ConfigDecoder` | 持久 KV`Store` | 缓存`Cache` | 消息`Broker` | 后台任务`Schedule` | 后台任务`JobQueue` | log`LogHandler` | trace`TracerProvider` | metric`MeterProvider` | trace`Propagator` | 备注 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `@go-like/otel` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/pino/log` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/winston/log` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/prometheus/metric` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/consul` |  |  |  |  |  |  |  |  |  |  |  |  |  |  | 共享协议客户端与错误族 |
-| `@go-like/consul/registry` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/consul/config` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/consul/store` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/etcd` |  |  |  |  |  |  |  |  |  |  |  |  |  |  | 共享协议客户端与错误族 |
-| `@go-like/etcd/registry` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/etcd/config` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/etcd/store` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/vault` |  |  |  |  |  |  |  |  |  |  |  |  |  |  | 共享协议客户端与错误族 |
-| `@go-like/vault/config` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/vault/store` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/kubernetes` |  |  |  |  |  |  |  |  |  |  |  |  |  |  | 共享协议客户端与错误族 |
-| `@go-like/kubernetes/registry` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/kubernetes/config` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/zookeeper/registry` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/zookeeper/registry/node` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/mdns/registry` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/mdns/registry/node` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/yaml/config` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/nats/broker` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/nats/jetstream` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/rabbitmq/broker` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/redis/cache` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/bullmq/job` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/croner/job` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/file/store` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/file/store/node` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/connectrpc` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/connectrpc/node` |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `@go-like/protoc-gen-like` |  |  |  |  |  |  |  |  |  |  |  |  |  |  | 构建期代码生成，无插座 |
+| 插头入口                           | 生命周期`Server` | Web`Handler` | 注册与发现`Registry` | 配置`ConfigSource` | 配置`ConfigDecoder` | 持久 KV`Store` | 缓存`Cache` | 消息`Broker` | 后台任务`Schedule` | 后台任务`JobQueue` | log`LogHandler` | trace`TracerProvider` | metric`MeterProvider` | trace`Propagator` | 备注                   |
+| ---------------------------------- | ---------------- | ------------ | -------------------- | ------------------ | ------------------- | -------------- | ----------- | ------------ | ------------------ | ------------------ | --------------- | --------------------- | --------------------- | ----------------- | ---------------------- |
+| `@go-like/otel`                    |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/pino/log`                |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/winston/log`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/prometheus/metric`       |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/consul`                  |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   | 共享协议客户端与错误族 |
+| `@go-like/consul/registry`         |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/consul/config`           |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/consul/store`            |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/etcd`                    |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   | 共享协议客户端与错误族 |
+| `@go-like/etcd/registry`           |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/etcd/config`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/etcd/store`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/vault`                   |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   | 共享协议客户端与错误族 |
+| `@go-like/vault/config`            |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/vault/store`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/kubernetes`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   | 共享协议客户端与错误族 |
+| `@go-like/kubernetes/registry`     |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/kubernetes/config`       |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/zookeeper/registry`      |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/zookeeper/registry/node` |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/mdns/registry`           |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/mdns/registry/node`      |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/yaml/config`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/nats/broker`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/nats/jetstream`          |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/rabbitmq/broker`         |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/redis/cache`             |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/bullmq/job`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/croner/job`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/file/store`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/file/store/node`         |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/connectrpc`              |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/connectrpc/node`         |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   |                        |
+| `@go-like/protoc-gen-like`         |                  |              |                      |                    |                     |                |             |              |                    |                    |                 |                       |                       |                   | 构建期代码生成，无插座 |
 
 App.run() / App.stop()
 
@@ -335,24 +361,24 @@ OTel 是插头，不在 core 里。core 提供四个很小的插座和一个 Con
 
 ### core 负责埋点的工作单元
 
-| 单元 | 在哪里埋点 | span 名 | 指标 | 类型 |
-| --- | --- | --- | --- | --- |
-| `rpc.server` | RPC 服务端（一元与流式） | `{rpc.method} SERVER` | `rpc.server.call.duration` | 网络 |
-| `rpc.client` | RPC 客户端：整个调用含中间件、重试、每次 fetch | `{rpc.method} CLIENT` | `rpc.client.call.duration` | 网络 |
-| `http.server` | Web 请求（Node、Bun 宿主） | `{METHOD} SERVER` | `http.server.request.duration` | 网络 |
-| `messaging.publish` | 消息发布（broker kit publish） | `publish PRODUCER` | `messaging.client.operation.duration` | 消息与任务 |
-| `messaging.process` | 每条消息的消费（broker kit deliver） | `process {订阅} CONSUMER` | `messaging.process.duration` | 消息与任务 |
-| `job.enqueue` | 任务入队（job kit enqueue） | `enqueue {任务名} PRODUCER` | `—` | 消息与任务 |
-| `job.run（队列）` | 队列任务执行（bullmq、memory） | `run {任务名} CONSUMER` | `go_like.job.run.duration` | 消息与任务 |
-| `job.run（定时）` | 定时 tick（croner、interval），根单元 | `run {任务名} INTERNAL` | `go_like.job.run.duration` | 非网络 |
-| `app start / ready` | App 启动阶段，根单元 | `app start INTERNAL` | `go_like.app.ready` | 非网络 |
-| `app stop` | App 停止阶段，根单元，link 到 app start | `app stop INTERNAL` | `go_like.app.ready` | 非网络 |
-| `config load` | newConfig(...).load(ctx) | `config load INTERNAL` | `—` | 非网络 |
-| `config reload` | 配置后台重载轮，根单元，link 到 load | `config reload INTERNAL` | `go_like.config.reloads` | 非网络 |
-| `registry register` | App 注册与注销实例 | `registry register INTERNAL` | `—` | 非网络 |
-| `registry watch` | 服务发现的 watch 循环（事件，无 span） | `—` | `go_like.registry.watch.updates` | 非网络 |
-| `resilience` | 重试、熔断状态变化、限流拒绝（span 事件） | `go_like.retry 等事件` | `go_like.retry.attempts` | 非网络 |
-| `业务代码` | inSpan、log.\*、指标句柄，ctx 在前 | `用户命名` | `用户声明，标签有类型` | 非网络 |
+| 单元                | 在哪里埋点                                     | span 名                      | 指标                                  | 类型       |
+| ------------------- | ---------------------------------------------- | ---------------------------- | ------------------------------------- | ---------- |
+| `rpc.server`        | RPC 服务端（一元与流式）                       | `{rpc.method} SERVER`        | `rpc.server.call.duration`            | 网络       |
+| `rpc.client`        | RPC 客户端：整个调用含中间件、重试、每次 fetch | `{rpc.method} CLIENT`        | `rpc.client.call.duration`            | 网络       |
+| `http.server`       | Web 请求（Node、Bun 宿主）                     | `{METHOD} SERVER`            | `http.server.request.duration`        | 网络       |
+| `messaging.publish` | 消息发布（broker kit publish）                 | `publish PRODUCER`           | `messaging.client.operation.duration` | 消息与任务 |
+| `messaging.process` | 每条消息的消费（broker kit deliver）           | `process {订阅} CONSUMER`    | `messaging.process.duration`          | 消息与任务 |
+| `job.enqueue`       | 任务入队（job kit enqueue）                    | `enqueue {任务名} PRODUCER`  | `—`                                   | 消息与任务 |
+| `job.run（队列）`   | 队列任务执行（bullmq、memory）                 | `run {任务名} CONSUMER`      | `go_like.job.run.duration`            | 消息与任务 |
+| `job.run（定时）`   | 定时 tick（croner、interval），根单元          | `run {任务名} INTERNAL`      | `go_like.job.run.duration`            | 非网络     |
+| `app start / ready` | App 启动阶段，根单元                           | `app start INTERNAL`         | `go_like.app.ready`                   | 非网络     |
+| `app stop`          | App 停止阶段，根单元，link 到 app start        | `app stop INTERNAL`          | `go_like.app.ready`                   | 非网络     |
+| `config load`       | newConfig(...).load(ctx)                       | `config load INTERNAL`       | `—`                                   | 非网络     |
+| `config reload`     | 配置后台重载轮，根单元，link 到 load           | `config reload INTERNAL`     | `go_like.config.reloads`              | 非网络     |
+| `registry register` | App 注册与注销实例                             | `registry register INTERNAL` | `—`                                   | 非网络     |
+| `registry watch`    | 服务发现的 watch 循环（事件，无 span）         | `—`                          | `go_like.registry.watch.updates`      | 非网络     |
+| `resilience`        | 重试、熔断状态变化、限流拒绝（span 事件）      | `go_like.retry 等事件`       | `go_like.retry.attempts`              | 非网络     |
+| `业务代码`          | inSpan、log.\*、指标句柄，ctx 在前             | `用户命名`                   | `用户声明，标签有类型`                | 非网络     |
 
 usage/\*.ts · 全部通过 TS 5.9.3 与 7.1.0-beta 类型检查
 
@@ -760,7 +786,7 @@ packages/protoc-gen-like/         exports "."（+ bin）；不依赖 core
 查一个旧符号去了哪里
 
 | 现有符号 | 去向 | 新位置 | 说明 |
-| --- | --- | --- | --- |
+| -------- | ---- | ------ | ---- |
 
 需要主人拍板
 
@@ -910,19 +936,19 @@ OQ14
 
 ### 被修订的既有决定
 
-| 原决定 | 新决定 | 出处 |
-| --- | --- | --- |
-| 不发布 Logger 门面，也不做全局自动埋点；可观测性只做适配器包装 | core 定义 log、trace、metric 插座并拥有每个工作单元的埋点；“无全局”保留为“无全局注册” | `research/comparisons/capability-comparison.md:41,137-139；doc/guide/health-observability.md:3,105,125` |
-| 按能力域划分契约包，加独立的 provider workspace | 一个 @go-like/core，按子路径进入概念；没有根桶文件 | `research/designs/package-topology.md:13` |
-| 同一供应商不等于同一契约，不做同时提供 Config 与 Registry 的 Consul 包 | 每个生态一个包，每个插座一个子路径，只共享协议客户端与错误族 | `research/designs/package-topology.md:16` |
-| 一致性测试不是用户 API，不导出 | 所有用例集从 @go-like/core/testing 公开导出（待 OQ10） | `research/adr/0006-store-contract-and-providers.md:81-82` |
-| 资源型 provider 的 start() 可以一直挂起到终止 | 资源层等待准入：start 在资源可用时 resolve，逐个启动、倒序停止（待 OQ2） | `research/adr/0006-store-contract-and-providers.md:76-77` |
-| stopTimeout 是跨清理阶段共享的一个预算 | 钩子、服务器层、资源层共享；遥测层有自己的同长预算 | `doc/guide/architecture.md:160` |
-| 发现解析器放在 @go-like/client/discovery 以避免依赖环 | 移到 @go-like/core/registry；同一个包内不存在这个环 | `research/designs/http-grpc-transport.md:32` |
-| croner、BullMQ 只做生命周期适配，看不到任务体 | 新增 job 插座：core 负责计时、不重叠、触发与排空，并为每次运行埋点 | `research/adr/0003-resident-adapter-ownership.md:47,144-157` |
-| broker 处理器收到订阅时的 Context | 每条消息一个新 Context，父 span 来自消息头 | `packages/broker/memory/src/index.ts:147 等` |
-| trace context 放在 Go-Like-Metadata 里 | 使用真正的 traceparent / tracestate 头 | `packages/otel/src/instrumentation.ts:228-233` |
-| 任何终态 ctx 都记为“取消” | 截止时间超时算失败，error.type = deadline_exceeded | `packages/otel/src/instrumentation.ts:177-183` |
-| pino、winston、prometheus 只有根入口 | 改为 ./log、./metric 子路径，无根入口 | `各包 package.json exports` |
+| 原决定                                                                 | 新决定                                                                                | 出处                                                                                                    |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 不发布 Logger 门面，也不做全局自动埋点；可观测性只做适配器包装         | core 定义 log、trace、metric 插座并拥有每个工作单元的埋点；“无全局”保留为“无全局注册” | `research/comparisons/capability-comparison.md:41,137-139；doc/guide/health-observability.md:3,105,125` |
+| 按能力域划分契约包，加独立的 provider workspace                        | 一个 @go-like/core，按子路径进入概念；没有根桶文件                                    | `research/designs/package-topology.md:13`                                                               |
+| 同一供应商不等于同一契约，不做同时提供 Config 与 Registry 的 Consul 包 | 每个生态一个包，每个插座一个子路径，只共享协议客户端与错误族                          | `research/designs/package-topology.md:16`                                                               |
+| 一致性测试不是用户 API，不导出                                         | 所有用例集从 @go-like/core/testing 公开导出（待 OQ10）                                | `research/adr/0006-store-contract-and-providers.md:81-82`                                               |
+| 资源型 provider 的 start() 可以一直挂起到终止                          | 资源层等待准入：start 在资源可用时 resolve，逐个启动、倒序停止（待 OQ2）              | `research/adr/0006-store-contract-and-providers.md:76-77`                                               |
+| stopTimeout 是跨清理阶段共享的一个预算                                 | 钩子、服务器层、资源层共享；遥测层有自己的同长预算                                    | `doc/guide/architecture.md:160`                                                                         |
+| 发现解析器放在 @go-like/client/discovery 以避免依赖环                  | 移到 @go-like/core/registry；同一个包内不存在这个环                                   | `research/designs/http-grpc-transport.md:32`                                                            |
+| croner、BullMQ 只做生命周期适配，看不到任务体                          | 新增 job 插座：core 负责计时、不重叠、触发与排空，并为每次运行埋点                    | `research/adr/0003-resident-adapter-ownership.md:47,144-157`                                            |
+| broker 处理器收到订阅时的 Context                                      | 每条消息一个新 Context，父 span 来自消息头                                            | `packages/broker/memory/src/index.ts:147 等`                                                            |
+| trace context 放在 Go-Like-Metadata 里                                 | 使用真正的 traceparent / tracestate 头                                                | `packages/otel/src/instrumentation.ts:228-233`                                                          |
+| 任何终态 ctx 都记为“取消”                                              | 截止时间超时算失败，error.type = deadline_exceeded                                    | `packages/otel/src/instrumentation.ts:177-183`                                                          |
+| pino、winston、prometheus 只有根入口                                   | 改为 ./log、./metric 子路径，无根入口                                                 | `各包 package.json exports`                                                                             |
 
 本页由设计产物自动生成：`.artifacts/socket-plug/06-final-design.md`（中文设计文档）、`05-resolutions.md`（裁决记录）、`scratch/final/`（类型检查通过的声明树）、`06-api.json`、`06-migration-map.json`。这是探索性设计，仓库源码未改动，也没有提交。
